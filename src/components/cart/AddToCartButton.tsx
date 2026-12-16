@@ -55,8 +55,32 @@ export function AddToCartButton({
     setMessage('')
     setError(null)
     try {
-      await cart.add(productId)
-      setMessage('Added to cart.')
+      const result = await cart.add(productId)
+      if (result.status === 'success') {
+        setMessage(
+          result.synchronizationError
+            ? 'Added to cart, but the latest cart state could not be synchronized.'
+            : 'Added to cart.',
+        )
+      } else if (result.status === 'failure') {
+        setError(getActionError(result.error))
+      } else if (result.status === 'uncertain') {
+        setMessage(
+          result.synchronizationError
+            ? 'The request timed out and the cart could not be refreshed. Its outcome is unknown; do not retry yet.'
+            : 'The request timed out. The cart was refreshed, but this action may or may not have completed.',
+        )
+      } else if (result.status === 'blocked') {
+        setError(
+          result.reason === 'operation-in-progress'
+            ? 'Another cart operation is in progress. Please wait.'
+            : result.reason === 'reconciliation-required'
+              ? 'The cart must be refreshed before another change.'
+            : result.reason === 'cart-not-ready'
+              ? 'The cart is not ready yet. Try again after it loads.'
+              : 'Your session is no longer active.',
+        )
+      }
     } catch (actionError: unknown) {
       setError(getActionError(actionError))
     } finally {
@@ -64,7 +88,11 @@ export function AddToCartButton({
     }
   }
 
-  const isPending = busy || cart.loading || cart.pendingIds.has(productId) || cart.clearPending
+  const isPending =
+    busy ||
+    cart.loading ||
+    cart.mutationPending ||
+    cart.reconciliationRequired
   const count = cart.countFor(productId)
 
   return (

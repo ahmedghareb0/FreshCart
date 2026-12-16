@@ -1,7 +1,15 @@
 import { createContext } from 'react'
 import type { CartItem } from '../types/cart'
+import type {
+  CartReconciliationReason,
+  CartOperationResult,
+} from '../utils/cart-concurrency'
 
 export type { CartItem } from '../types/cart'
+export type {
+  CartOperationResult,
+  CartReconciliationReason,
+} from '../utils/cart-concurrency'
 
 export type CartContextValue = {
   items: CartItem[]
@@ -11,6 +19,10 @@ export type CartContextValue = {
   total: number | null
   loading: boolean
   error: string | null
+  syncError: string | null
+  mutationPending: boolean
+  reconciliationRequired: boolean
+  reconciliationReason: CartReconciliationReason | null
   pendingIds: ReadonlySet<string>
   clearPending: boolean
   couponPending: boolean
@@ -19,11 +31,11 @@ export type CartContextValue = {
   contains: (productId: string) => boolean
   countFor: (productId: string) => number
   refresh: () => Promise<void>
-  add: (productId: string) => Promise<void>
-  update: (productId: string, count: number) => Promise<void>
-  remove: (productId: string) => Promise<void>
-  clear: () => Promise<void>
-  apply: (couponName: string) => Promise<void>
+  add: (productId: string) => Promise<CartOperationResult>
+  update: (productId: string, count: number) => Promise<CartOperationResult>
+  remove: (productId: string) => Promise<CartOperationResult>
+  clear: () => Promise<CartOperationResult>
+  apply: (couponName: string) => Promise<CartOperationResult>
   clearCouponFeedback: () => void
 }
 

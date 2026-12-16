@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   addToCart,
+  clearCart,
   getCart,
   removeCartItem,
   updateCartItem,
@@ -89,6 +90,15 @@ test('removes a product through mocked DELETE', async () => {
     await removeCartItem(MOCK_TOKEN, PRODUCT_ID)
     assert.equal(requests[0].init.method, 'DELETE')
     assert.equal(requests[0].url.pathname, `/api/v2/cart/${PRODUCT_ID}`)
+    assert.equal(requests[0].init.body, undefined)
+  })
+})
+
+test('clears the cart through mocked DELETE', async () => {
+  await withMockFetch({ message: 'mock success' }, async (requests) => {
+    await clearCart(MOCK_TOKEN)
+    assert.equal(requests[0].init.method, 'DELETE')
+    assert.equal(requests[0].url.pathname, '/api/v2/cart')
     assert.equal(requests[0].init.body, undefined)
   })
 })

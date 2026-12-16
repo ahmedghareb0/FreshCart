@@ -1,12 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
-import { ApiError } from '../services/api'
+import { ApiError, NetworkError } from '../services/api'
 import {
   addToCart,
   applyCoupon,
@@ -16,61 +17,99 @@ import {
   updateCartItem,
 } from '../services/cart.service'
 import { parseCartResponse, type CartSnapshot } from '../services/cart-response'
+import { canUpdateCartQuantity } from '../utils/cart'
+import {
+  CartRequestTimeoutError,
+  DEFAULT_CART_REQUEST_TIMEOUT_MS,
+  withCartRequestTimeout,
+} from '../utils/cart-request'
+import {
+  CartConcurrencyCoordinator,
+  type CartOperationResult,
+  type CartPendingOperation,
+  type CartSession,
+} from '../utils/cart-concurrency'
 import { useAuth } from './useAuth'
 import { CartContext, type CartContextValue, type CartItem } from './cart-context'
 
 type CartStatus = 'idle' | 'loading' | 'success' | 'error'
 
 type CartState = {
-  token: string | null
+  session: CartSession | null
   items: CartItem[]
   cartId: string | null
   status: CartStatus
   error: string | null
+  syncError: string | null
 }
 
 const EMPTY_STATE: CartState = {
-  token: null,
+  session: null,
   items: [],
   cartId: null,
   status: 'idle',
   error: null,
+  syncError: null,
 }
 
 type CartRequest = {
+  token: string
   version: number
+  ownershipId?: string
+  storageRevision?: string
   promise: Promise<CartSnapshot>
 }
 
-const requestsByToken = new Map<string, CartRequest>()
-let cartRequestVersion = 0
-
-function getCartRequestVersion(): number {
-  return cartRequestVersion
+function sameSession(
+  first: CartSession | null,
+  second: CartSession | null,
+): boolean {
+  return first?.generation === second?.generation &&
+    first?.token === second?.token &&
+    first?.ownershipId === second?.ownershipId &&
+    first?.storageRevision === second?.storageRevision
 }
 
-function invalidateCartRequests(): void {
-  cartRequestVersion += 1
-}
-
-function requestCart(token: string, version: number): Promise<CartSnapshot> {
-  const existing = requestsByToken.get(token)
-  if (existing?.version === version) {
+function requestCart(
+  requestsBySession: Map<number, CartRequest>,
+  session: CartSession,
+  version: number,
+  timeoutMs: number,
+): Promise<CartSnapshot> {
+  const existing = requestsBySession.get(session.generation)
+  if (
+    existing?.token === session.token &&
+    existing.version === version &&
+    existing.ownershipId === session.ownershipId &&
+    existing.storageRevision === session.storageRevision
+  ) {
     return existing.promise
   }
 
-  const promise = getCart(token).then(parseCartResponse)
-  const request = { version, promise }
-  requestsByToken.set(token, request)
+  const promise = withCartRequestTimeout(
+    (signal) => getCart(session.token, signal),
+    timeoutMs,
+  ).then(parseCartResponse)
+  const request = {
+    token: session.token,
+    version,
+    ownershipId: session.ownershipId,
+    storageRevision: session.storageRevision,
+    promise,
+  }
+  requestsBySession.set(session.generation, request)
   void promise.finally(() => {
-    if (requestsByToken.get(token) === request) {
-      requestsByToken.delete(token)
+    if (requestsBySession.get(session.generation) === request) {
+      requestsBySession.delete(session.generation)
     }
   }).catch(() => undefined)
   return promise
 }
 
 function getErrorMessage(error: unknown): string {
+  if (error instanceof CartRequestTimeoutError) {
+    return 'The cart request timed out.'
+  }
   if (error instanceof ApiError) {
     return `Cart request failed (HTTP ${error.status}).`
   }
@@ -79,259 +118,410 @@ function getErrorMessage(error: unknown): string {
     : 'Could not load the cart. Check your connection and try again.'
 }
 
-export function CartProvider({ children }: { children: ReactNode }) {
-  const { isAuthenticated, status: authStatus, token, logout } = useAuth()
+const useCommittedLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+export function CartProvider({
+  children,
+  requestTimeoutMs = DEFAULT_CART_REQUEST_TIMEOUT_MS,
+}: {
+  children: ReactNode
+  requestTimeoutMs?: number
+}) {
+  const {
+    isAuthenticated,
+    isSessionGenerationCurrent,
+    sessionGeneration,
+    sessionOwnershipId,
+    sessionStorageRevision,
+    status: authStatus,
+    token,
+    logout,
+  } = useAuth()
+  const coordinatorRef = useRef<CartConcurrencyCoordinator | null>(null)
+  if (!coordinatorRef.current) {
+    coordinatorRef.current = new CartConcurrencyCoordinator()
+  }
+  const requestsBySessionRef = useRef<Map<number, CartRequest> | null>(null)
+  if (!requestsBySessionRef.current) {
+    requestsBySessionRef.current = new Map()
+  }
+  const coordinator = coordinatorRef.current
+  const requestsBySession = requestsBySessionRef.current
+  const session = useMemo(
+    () => isAuthenticated && token
+      ? {
+          token,
+          generation: sessionGeneration,
+          ownershipId: sessionOwnershipId ?? undefined,
+          storageRevision: sessionStorageRevision ?? undefined,
+        }
+      : null,
+    [
+      isAuthenticated,
+      sessionGeneration,
+      sessionOwnershipId,
+      sessionStorageRevision,
+      token,
+    ],
+  )
+  const isCurrentSession = useCallback(
+    (candidate: CartSession) =>
+      coordinator.isCurrentSession(candidate) &&
+      isSessionGenerationCurrent(candidate.generation, candidate.ownershipId),
+    [coordinator, isSessionGenerationCurrent],
+  )
   const [state, setState] = useState<CartState>(EMPTY_STATE)
-  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set())
-  const [clearPending, setClearPending] = useState(false)
-  const [couponPending, setCouponPending] = useState(false)
+  const [, setMutationRevision] = useState(0)
   const [couponMessage, setCouponMessage] = useState<string | null>(null)
   const [couponError, setCouponError] = useState<string | null>(null)
-  const pendingIdsRef = useRef(new Set<string>())
-  const currentTokenRef = useRef<string | null>(null)
-  currentTokenRef.current = isAuthenticated && token ? token : null
 
-  const refresh = useCallback(async () => {
-    if (
-      !isAuthenticated ||
-      !token ||
-      currentTokenRef.current !== token
-    ) {
-      return
+  const refreshSession = useCallback(async (
+    requestSession: CartSession,
+    mode: 'page' | 'synchronize' = 'page',
+  ) => {
+    if (!isCurrentSession(requestSession)) {
+      return false
     }
-    const requestToken = token
-    const requestVersion = getCartRequestVersion()
-    setState((current) => ({
-      token: requestToken,
-      items: current.token === requestToken ? current.items : [],
-      cartId: current.token === requestToken ? current.cartId : null,
-      status: 'loading',
-      error: null,
-    }))
+    const requestVersion = coordinator.requestVersion(requestSession)
+    const reconciliationEpoch =
+      coordinator.beginReconciliation(requestSession)
+    if (mode === 'page') {
+      setState((current) => ({
+        session: requestSession,
+        items: sameSession(current.session, requestSession) ? current.items : [],
+        cartId: sameSession(current.session, requestSession)
+          ? current.cartId
+          : null,
+        status: 'loading',
+        error: null,
+        syncError: null,
+      }))
+    } else {
+      setState((current) => sameSession(current.session, requestSession)
+        ? { ...current, syncError: null }
+        : current)
+    }
 
     try {
-      const { items, cartId } = await requestCart(requestToken, requestVersion)
+      const { items, cartId } = await requestCart(
+        requestsBySession,
+        requestSession,
+        requestVersion,
+        requestTimeoutMs,
+      )
       if (
-        currentTokenRef.current === requestToken &&
-        getCartRequestVersion() === requestVersion
+        coordinator.isCurrentRequest(requestSession, requestVersion) &&
+        isSessionGenerationCurrent(
+          requestSession.generation,
+          requestSession.ownershipId,
+        )
       ) {
+        coordinator.markReconciled(
+          requestSession,
+          requestVersion,
+          reconciliationEpoch,
+        )
         setState({
-          token: requestToken,
+          session: requestSession,
           items,
           cartId,
           status: 'success',
           error: null,
+          syncError: null,
         })
+        return true
       }
+      return false
     } catch (error: unknown) {
       if (
-        currentTokenRef.current !== requestToken ||
-        getCartRequestVersion() !== requestVersion
+        !coordinator.isCurrentRequest(requestSession, requestVersion) ||
+        !isSessionGenerationCurrent(
+          requestSession.generation,
+          requestSession.ownershipId,
+        )
       ) {
-        return
+        return false
       }
       if (error instanceof ApiError && error.status === 401) {
         logout()
       }
-      setState((current) => ({
-        token: requestToken,
-        items: current.token === requestToken ? current.items : [],
-        cartId: current.token === requestToken ? current.cartId : null,
-        status: 'error',
-        error: getErrorMessage(error),
-      }))
+      if (mode === 'synchronize') {
+        setState((current) => sameSession(current.session, requestSession)
+          ? { ...current, syncError: getErrorMessage(error) }
+          : current)
+      } else {
+        setState((current) => ({
+          session: requestSession,
+          items: sameSession(current.session, requestSession)
+            ? current.items
+            : [],
+          cartId: sameSession(current.session, requestSession)
+            ? current.cartId
+            : null,
+          status: 'error',
+          error: getErrorMessage(error),
+          syncError: null,
+        }))
+      }
       throw error
+    } finally {
+      coordinator.finishReconciliation(requestSession)
     }
-  }, [isAuthenticated, token, logout])
+  }, [
+    coordinator,
+    isCurrentSession,
+    isSessionGenerationCurrent,
+    logout,
+    requestsBySession,
+    requestTimeoutMs,
+  ])
+
+  const refresh = useCallback(
+    () => session
+      ? refreshSession(session).then(() => undefined)
+      : Promise.resolve(),
+    [refreshSession, session],
+  )
+
+  useCommittedLayoutEffect(() => {
+    coordinator.activate(session)
+    return () => coordinator.deactivate(session)
+  }, [coordinator, session])
+
+  useEffect(() => {
+    if (!session) {
+      return
+    }
+    return coordinator.subscribe(session, () => {
+      if (
+        coordinator.isCurrentSession(session) &&
+        isSessionGenerationCurrent(session.generation, session.ownershipId)
+      ) {
+        setMutationRevision((revision) => revision + 1)
+      }
+    })
+  }, [coordinator, isSessionGenerationCurrent, session])
 
   useEffect(() => {
     if (authStatus === 'loading') {
       return
     }
-    if (!isAuthenticated || !token) {
-      currentTokenRef.current = null
-      setState(EMPTY_STATE)
-      setPendingIds(new Set())
-      pendingIdsRef.current.clear()
-      setClearPending(false)
-      setCouponPending(false)
-      setCouponMessage(null)
-      setCouponError(null)
-      return
-    }
-    setPendingIds(new Set())
-    pendingIdsRef.current.clear()
-    setClearPending(false)
-    setCouponPending(false)
     setCouponMessage(null)
     setCouponError(null)
-    void refresh().catch(() => undefined)
-  }, [authStatus, isAuthenticated, token, refresh])
-
-  const handleMutationError = useCallback((error: unknown) => {
-    if (error instanceof ApiError && error.status === 401) {
-      logout()
+    if (!session) {
+      setState(EMPTY_STATE)
+      return
     }
-  }, [logout])
+    void refreshSession(session).catch(() => undefined)
+  }, [authStatus, coordinator, refreshSession, session])
 
-  const runItemAction = useCallback(
-    async (
-      productId: string,
-      action: (authToken: string) => Promise<unknown>,
-    ) => {
+  const runCartMutation = useCallback(
+    (
+      operation: CartPendingOperation,
+      mutate: (authToken: string, signal: AbortSignal) => Promise<unknown>,
+    ): Promise<CartOperationResult> => {
       if (
-        !token ||
+        !session ||
         !isAuthenticated ||
-        pendingIdsRef.current.has(productId) ||
-        clearPending
+        !isSessionGenerationCurrent(session.generation, session.ownershipId)
       ) {
-        return
+        return Promise.resolve({ status: 'blocked', reason: 'session-inactive' })
       }
-      const actionToken = token
-      invalidateCartRequests()
-      pendingIdsRef.current.add(productId)
-      setPendingIds(new Set(pendingIdsRef.current))
-      try {
-        try {
-          await action(actionToken)
-        } catch (error: unknown) {
-          handleMutationError(error)
-          invalidateCartRequests()
-          if (
-            !(error instanceof ApiError && error.status === 401) &&
-            currentTokenRef.current === actionToken
-          ) {
-            await refresh().catch(() => undefined)
+      if (!sameSession(state.session, session) || state.status !== 'success') {
+        return Promise.resolve({ status: 'blocked', reason: 'cart-not-ready' })
+      }
+
+      return coordinator.runMutation(session, {
+        operation,
+        mutate: () => withCartRequestTimeout(
+          (signal) => {
+            if (!isSessionGenerationCurrent(
+              session.generation,
+              session.ownershipId,
+            )) {
+              return Promise.reject(
+                new Error('The cart operation belongs to an inactive session.'),
+              )
+            }
+            return mutate(session.token, signal)
+          },
+          requestTimeoutMs,
+        ),
+        synchronize: () => refreshSession(session, 'synchronize'),
+        isSessionCurrent: () =>
+          isSessionGenerationCurrent(
+            session.generation,
+            session.ownershipId,
+          ),
+        isUnauthorized: (error) =>
+          error instanceof ApiError && error.status === 401,
+        isUncertain: (error) =>
+          error instanceof CartRequestTimeoutError ||
+          error instanceof NetworkError ||
+          (error instanceof Error && error.name === 'AbortError'),
+        onUnauthorized: () => {
+          if (isCurrentSession(session)) {
+            logout()
           }
-          throw error
-        }
-        invalidateCartRequests()
-        if (currentTokenRef.current === actionToken) {
-          await refresh()
-        }
-      } finally {
-        if (currentTokenRef.current === actionToken) {
-          pendingIdsRef.current.delete(productId)
-          setPendingIds(new Set(pendingIdsRef.current))
-        }
-      }
+        },
+        onPendingChange: (pending) => {
+          if (
+            !coordinator.isCurrentSession(session) ||
+            !isSessionGenerationCurrent(
+              session.generation,
+              session.ownershipId,
+            )
+          ) {
+            return
+          }
+          setMutationRevision((revision) => revision + 1)
+          if (pending) {
+            setState((current) => sameSession(current.session, session)
+              ? { ...current, syncError: null }
+              : current)
+          }
+        },
+      })
     },
-    [clearPending, handleMutationError, isAuthenticated, refresh, token],
+    [
+      coordinator,
+      isAuthenticated,
+      isCurrentSession,
+      isSessionGenerationCurrent,
+      logout,
+      requestTimeoutMs,
+      refreshSession,
+      session,
+      state.session,
+      state.status,
+    ],
   )
 
   const add = useCallback(
     (productId: string) =>
-      runItemAction(productId, (authToken) => addToCart(authToken, productId)),
-    [runItemAction],
+      runCartMutation(
+        { kind: 'item', productId },
+        (authToken, signal) => addToCart(authToken, productId, signal),
+      ),
+    [runCartMutation],
   )
   const update = useCallback(
-    (productId: string, count: number) => {
-      if (!Number.isInteger(count) || count < 1) {
-        return Promise.reject(new Error('Quantity must be a positive whole number.'))
+    (productId: string, count: number): Promise<CartOperationResult> => {
+      if (!session || !sameSession(state.session, session) || state.status !== 'success') {
+        return runCartMutation(
+          { kind: 'item', productId },
+          (authToken, signal) =>
+            updateCartItem(authToken, productId, count, signal),
+        )
       }
-      return runItemAction(
-        productId,
-        (authToken) => updateCartItem(authToken, productId, count),
+      const item = state.items.find(
+        (cartItem) => cartItem.product._id === productId,
+      )
+      if (!canUpdateCartQuantity(item, count)) {
+        return Promise.resolve({
+          status: 'failure',
+          error: new Error(
+            'Quantity must be a positive whole number within available stock.',
+          ),
+        })
+      }
+      return runCartMutation(
+        { kind: 'item', productId },
+        (authToken, signal) =>
+          updateCartItem(authToken, productId, count, signal),
       )
     },
-    [runItemAction],
+    [
+      runCartMutation,
+      session,
+      state.items,
+      state.session,
+      state.status,
+    ],
   )
   const remove = useCallback(
     (productId: string) =>
-      runItemAction(productId, (authToken) => removeCartItem(authToken, productId)),
-    [runItemAction],
+      runCartMutation(
+        { kind: 'item', productId },
+        (authToken, signal) => removeCartItem(authToken, productId, signal),
+      ),
+    [runCartMutation],
+  )
+  const clear = useCallback(
+    () => runCartMutation(
+      { kind: 'clear' },
+      (authToken, signal) => clearCart(authToken, signal),
+    ),
+    [runCartMutation],
   )
 
-  const clear = useCallback(async () => {
-    if (!token || !isAuthenticated || clearPending || pendingIdsRef.current.size > 0) {
-      return
-    }
-    const actionToken = token
-    invalidateCartRequests()
-    setClearPending(true)
-    try {
-      try {
-        await clearCart(actionToken)
-      } catch (error: unknown) {
-        handleMutationError(error)
-        invalidateCartRequests()
-        if (
-          !(error instanceof ApiError && error.status === 401) &&
-          currentTokenRef.current === actionToken
-        ) {
-          await refresh().catch(() => undefined)
-        }
-        throw error
-      }
-      invalidateCartRequests()
-      if (currentTokenRef.current === actionToken) {
-        await refresh()
-      }
-    } finally {
-      if (currentTokenRef.current === actionToken) {
-        setClearPending(false)
-      }
-    }
-  }, [clearPending, handleMutationError, isAuthenticated, refresh, token])
-
   const apply = useCallback(async (couponName: string) => {
-    if (!token || !isAuthenticated || couponPending) {
-      return
-    }
-    setCouponMessage(null)
-    setCouponError(null)
     const normalizedCoupon = couponName.trim()
     if (!normalizedCoupon) {
-      throw new Error('Enter a coupon code.')
+      return {
+        status: 'failure',
+        error: new Error('Enter a coupon code.'),
+      } satisfies CartOperationResult
     }
-    const actionToken = token
-    invalidateCartRequests()
-    setCouponPending(true)
-    try {
-      try {
-        await applyCoupon(actionToken, normalizedCoupon)
-      } catch (error: unknown) {
-        handleMutationError(error)
-        invalidateCartRequests()
-        if (currentTokenRef.current === actionToken) {
-          setCouponError(getErrorMessage(error))
-        }
-        if (
-          !(error instanceof ApiError && error.status === 401) &&
-          currentTokenRef.current === actionToken
-        ) {
-          await refresh().catch(() => undefined)
-        }
-        throw error
-      }
-      invalidateCartRequests()
-      if (currentTokenRef.current === actionToken) {
-        await refresh()
-        if (currentTokenRef.current === actionToken) {
-          setCouponMessage(
-            'Coupon request accepted. No verified discount amount was available to display.',
-          )
-        }
-      }
-    } finally {
-      if (currentTokenRef.current === actionToken) {
-        setCouponPending(false)
-      }
+
+    setCouponMessage(null)
+    setCouponError(null)
+    const result = await runCartMutation(
+      { kind: 'coupon' },
+      (authToken, signal) =>
+        applyCoupon(authToken, normalizedCoupon, signal),
+    )
+    if (
+      result.status === 'success' &&
+      session &&
+      isCurrentSession(session)
+    ) {
+      setCouponMessage(
+        'Coupon request accepted. No verified discount amount was available to display.',
+      )
+    } else if (
+      result.status === 'failure' &&
+      session &&
+      isCurrentSession(session)
+    ) {
+      setCouponError(getErrorMessage(result.error))
     }
-  }, [couponPending, handleMutationError, isAuthenticated, refresh, token])
+    return result
+  }, [isCurrentSession, runCartMutation, session])
 
   const clearCouponFeedback = useCallback(() => {
     setCouponMessage(null)
     setCouponError(null)
   }, [])
 
+  const pendingOperation = session
+    ? coordinator.pendingOperation(session)
+    : null
+  const reconciliationRequired = session
+    ? coordinator.requiresReconciliation(session)
+    : false
+  const reconciliationReason = session
+    ? coordinator.reconciliationReason(session)
+    : null
+  const pendingIds = useMemo(
+    () => new Set(
+      pendingOperation?.kind === 'item'
+        ? [pendingOperation.productId]
+        : [],
+    ),
+    [pendingOperation],
+  )
+  const clearPending = pendingOperation?.kind === 'clear'
+  const couponPending = pendingOperation?.kind === 'coupon'
+  const mutationPending = pendingOperation !== null
   const items = useMemo(
-    () => state.token === token ? state.items : [],
-    [state.items, state.token, token],
+    () => sameSession(state.session, session) ? state.items : [],
+    [session, state.items, state.session],
   )
   const itemCount = items.reduce((sum, item) => sum + item.count, 0)
   const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0)
-  const visibleState = state.token === token
+  const visibleState = sameSession(state.session, session)
 
   const value = useMemo<CartContextValue>(
     () => ({
@@ -345,8 +535,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
           : subtotal,
       loading:
         isAuthenticated &&
-        (!visibleState || state.status === 'loading'),
+        (!visibleState || (state.status === 'loading' && items.length === 0)),
       error: visibleState ? state.error : null,
+      syncError: visibleState ? state.syncError : null,
+      mutationPending,
+      reconciliationRequired,
+      reconciliationReason,
       pendingIds,
       clearPending,
       couponPending,
@@ -372,6 +566,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       visibleState,
       state.status,
       state.error,
+      state.syncError,
+      mutationPending,
+      reconciliationRequired,
+      reconciliationReason,
       pendingIds,
       clearPending,
       couponPending,

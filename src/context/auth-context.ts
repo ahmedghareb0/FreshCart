@@ -7,6 +7,13 @@ export type AuthContextValue = {
   user: AuthUser | null
   userId: string | null
   token: string | null
+  sessionOwnershipId: string | null
+  sessionStorageRevision: string | null
+  sessionGeneration: number
+  isSessionGenerationCurrent: (
+    generation: number,
+    ownershipId?: string,
+  ) => boolean
   isAuthenticated: boolean
   isLoading: boolean
   status: AuthStatus

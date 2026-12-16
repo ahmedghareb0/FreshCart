@@ -26,7 +26,8 @@
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
     "noFallthroughCasesInSwitch": true,
-    "strictNullChecks": true
+    "strictNullChecks": true,
+    "allowImportingTsExtensions": true
   },
   "include": [
     "next-env.d.ts",
