@@ -34,6 +34,7 @@ request bodies, `FormData`, query parameters, custom headers, and an optional
 custom `token` header. It does not assume Bearer authentication. Authentication
 and data-changing features are not implemented yet.
 
-Keyword search was accepted by the API but did not return results during
-verification, including for terms taken from live product titles. Treat search
-behavior as unverified until tested again.
+Keyword search did not return products during verification, including when
+searching for the live product title "Woman Shawl". A no-match term also
+returned an empty result. Do not expose keyword search in the store UI until
+the API's search behavior is confirmed.

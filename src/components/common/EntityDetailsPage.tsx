@@ -8,10 +8,12 @@ import {
   NetworkError,
 } from '../../services/api'
 import { RelatedProducts } from '../products/RelatedProducts'
+import { CatalogImage } from './CatalogImage'
 import type { EntityResponse } from '../../types/api'
 import type { Brand, Category } from '../../types/entities'
 import { ErrorMessage } from './ErrorMessage'
 import { Loading } from './Loading'
+import { isCatalogId } from '../../utils/catalog'
 
 export type CatalogEntity = Brand | Category
 export type EntityFetcher<T extends CatalogEntity> = (
@@ -24,8 +26,6 @@ type EntityDetailsPageProps<T extends CatalogEntity> = {
   kind: 'brand' | 'category'
   fetchEntity: EntityFetcher<T>
 }
-
-const ID_PATTERN = /^[a-f\d]{24}$/i
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) {
@@ -55,12 +55,12 @@ export function EntityDetailsPage<T extends CatalogEntity>({
     error?: string
   }>({ key: '' })
   const requestKey = `${id ?? ''}:${retryCount}`
-  const isValidId = Boolean(id && ID_PATTERN.test(id))
+  const isValidId = isCatalogId(id)
   const collectionLabel = kind === 'category' ? 'categories' : 'brands'
   const collectionPath = `/${collectionLabel}`
 
   useEffect(() => {
-    if (!id || !ID_PATTERN.test(id)) {
+    if (!isCatalogId(id)) {
       return
     }
 
@@ -130,7 +130,7 @@ export function EntityDetailsPage<T extends CatalogEntity>({
       </Link>
       <header className="entity-details__header">
         <div className="entity-details__image">
-          <img src={entity.image} alt={entity.name} />
+          <CatalogImage src={entity.image} alt={entity.name} />
         </div>
         <div>
           <p className="eyebrow">FreshCart {kind}</p>

@@ -15,6 +15,7 @@ import { ErrorMessage } from '../common/ErrorMessage'
 import { Loading } from '../common/Loading'
 import { PaginationControls } from '../common/PaginationControls'
 import { ProductCard } from './ProductCard'
+import { parsePositiveInteger } from '../../utils/catalog'
 
 const PAGE_LIMIT = 12
 
@@ -27,7 +28,7 @@ export function RelatedProducts({ filter }: RelatedProductsProps) {
   const pathname = usePathname()
   const router = useRouter()
   const [retryCount, setRetryCount] = useState(0)
-  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+  const page = parsePositiveInteger(searchParams.get('page'), 1)
   const category = 'category' in filter ? filter.category : undefined
   const brand = 'brand' in filter ? filter.brand : undefined
   const filterKey = category ? `category:${category}` : `brand:${brand}`

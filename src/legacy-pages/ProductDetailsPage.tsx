@@ -14,12 +14,12 @@ import { ErrorMessage } from '../components/common/ErrorMessage'
 import { Loading } from '../components/common/Loading'
 import { AddToCartButton } from '../components/cart/AddToCartButton'
 import { WishlistButton } from '../components/wishlist/WishlistButton'
+import { CatalogImage } from '../components/common/CatalogImage'
+import { isCatalogId } from '../utils/catalog'
 
 const priceFormatter = new Intl.NumberFormat('en-EG', {
   maximumFractionDigits: 2,
 })
-
-const PRODUCT_ID_PATTERN = /^[a-f\d]{24}$/i
 
 export function ProductDetailsPage() {
   const { productId } = useParams<{ productId: string }>()
@@ -30,11 +30,11 @@ export function ProductDetailsPage() {
   }>({ key: '' })
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
-  const isValidId = Boolean(productId && PRODUCT_ID_PATTERN.test(productId))
+  const isValidId = isCatalogId(productId)
   const requestKey = `${productId ?? ''}:${retryCount}`
 
   useEffect(() => {
-    if (!productId || !PRODUCT_ID_PATTERN.test(productId)) {
+    if (!isCatalogId(productId)) {
       return
     }
 
@@ -133,7 +133,7 @@ export function ProductDetailsPage() {
       <div className="product-details__layout">
         <div className="product-gallery">
           <div className="product-gallery__main">
-            <img src={mainImage} alt={product.title} />
+            <CatalogImage src={mainImage} alt={product.title} />
           </div>
           {galleryImages.length > 1 && (
             <div className="product-gallery__thumbnails" aria-label="Product images">
@@ -150,7 +150,7 @@ export function ProductDetailsPage() {
                   aria-label={`Show product image ${index + 1}`}
                   aria-pressed={image === mainImage}
                 >
-                  <img src={image} alt="" loading="lazy" />
+                  <CatalogImage src={image} alt="" loading="lazy" />
                 </button>
               ))}
             </div>

@@ -10,6 +10,7 @@ import { getProducts } from '../services/products.service'
 import type { ProductQuery, ProductSort } from '../services/products.service'
 import type { PaginatedResponse } from '../types/api'
 import type { Brand, Category, Product } from '../types/entities'
+import { parsePositiveInteger } from '../utils/catalog'
 import {
   ApiError,
   InvalidResponseError,
@@ -139,8 +140,8 @@ export function ProductsPage() {
     const sort = params.get('sort')
 
     return {
-      page: Math.max(1, Number(params.get('page')) || 1),
-      limit: Math.max(1, Number(params.get('limit')) || DEFAULT_LIMIT),
+      page: parsePositiveInteger(params.get('page'), 1),
+      limit: parsePositiveInteger(params.get('limit'), DEFAULT_LIMIT),
       sort: PRODUCT_SORTS.find((option) => option.value === sort)?.value,
       priceGte: parsePositiveNumber(params.get('price[gte]')),
       priceLte: parsePositiveNumber(params.get('price[lte]')),

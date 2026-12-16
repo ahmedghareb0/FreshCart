@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { AddToCartButton } from '../cart/AddToCartButton'
 import { WishlistButton } from '../wishlist/WishlistButton'
+import { CatalogImage } from '../common/CatalogImage'
 import type { Product } from '../../types/entities'
 
 type ProductCardProps = {
@@ -20,7 +21,7 @@ export function ProductCard({ product }: ProductCardProps) {
         href={`/products/${encodeURIComponent(product._id)}`}
         aria-label={`View ${product.title}`}
       >
-        <img
+        <CatalogImage
           className="product-card__image"
           src={product.imageCover}
           alt={product.title}

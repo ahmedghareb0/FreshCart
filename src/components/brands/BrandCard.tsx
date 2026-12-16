@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { CatalogImage } from '../common/CatalogImage'
 import type { Brand } from '../../types/entities'
 
 type BrandCardProps = {
@@ -13,7 +14,7 @@ export function BrandCard({ brand }: BrandCardProps) {
         href={`/brands/${encodeURIComponent(brand._id)}`}
         aria-label={`View ${brand.name} brand`}
       >
-        <img
+        <CatalogImage
           className="entity-card__image"
           src={brand.image}
           alt={brand.name}

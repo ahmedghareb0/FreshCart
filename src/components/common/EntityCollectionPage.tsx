@@ -11,6 +11,7 @@ import type { PaginatedResponse } from '../../types/api'
 import { ErrorMessage } from './ErrorMessage'
 import { Loading } from './Loading'
 import { PaginationControls } from './PaginationControls'
+import { parsePositiveInteger } from '../../utils/catalog'
 
 const PAGE_LIMIT = 12
 
@@ -57,7 +58,7 @@ export function EntityCollectionPage<T>({
     response?: PaginatedResponse<T>
     error?: string
   }>({ key: '' })
-  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+  const page = parsePositiveInteger(searchParams.get('page'), 1)
   const requestKey = `${page}:${retryCount}`
 
   useEffect(() => {
