@@ -2,18 +2,18 @@ import { Route, Routes } from 'react-router-dom'
 import { ErrorMessage } from './components/common/ErrorMessage'
 import { Loading } from './components/common/Loading'
 import { MainLayout } from './components/layout/MainLayout'
-import { ProductDetailsPage } from './pages/ProductDetailsPage'
-import { ProductsPage } from './pages/ProductsPage'
-import { BrandsPage } from './pages/BrandsPage'
-import { BrandDetailsPage } from './pages/BrandDetailsPage'
-import { CategoriesPage } from './pages/CategoriesPage'
-import { CategoryDetailsPage } from './pages/CategoryDetailsPage'
-import { HomePage } from './pages/HomePage'
-import { NotFound } from './pages/NotFound'
-import { WishlistPage } from './pages/WishlistPage'
-import { CartPage } from './pages/CartPage'
-import { CheckoutPage } from './pages/CheckoutPage'
-import { OrdersPage } from './pages/OrdersPage'
+import { ProductDetailsPage } from './legacy-pages/ProductDetailsPage'
+import { ProductsPage } from './legacy-pages/ProductsPage'
+import { BrandsPage } from './legacy-pages/BrandsPage'
+import { BrandDetailsPage } from './legacy-pages/BrandDetailsPage'
+import { CategoriesPage } from './legacy-pages/CategoriesPage'
+import { CategoryDetailsPage } from './legacy-pages/CategoryDetailsPage'
+import { HomePage } from './legacy-pages/HomePage'
+import { NotFound } from './legacy-pages/NotFound'
+import { WishlistPage } from './legacy-pages/WishlistPage'
+import { CartPage } from './legacy-pages/CartPage'
+import { CheckoutPage } from './legacy-pages/CheckoutPage'
+import { OrdersPage } from './legacy-pages/OrdersPage'
 import {
   ChangePasswordPage,
   ForgotPasswordPage,
@@ -21,7 +21,7 @@ import {
   RegisterPage,
   ResetPasswordPage,
   VerifyResetCodePage,
-} from './pages/AuthPages'
+} from './legacy-pages/AuthPages'
 import { GuestRoute, ProtectedRoute } from './routes/AuthRoutes'
 
 export default function App() {
