@@ -150,6 +150,7 @@ const { CartProvider } = await import('../src/context/CartContext.tsx')
 const { CartPage } = await import('../src/legacy-pages/CartPage.tsx')
 const { CheckoutPage } = await import('../src/legacy-pages/CheckoutPage.tsx')
 const { AddressesPage } = await import('../src/legacy-pages/AddressesPage.tsx')
+const { OrdersPage } = await import('../src/legacy-pages/OrdersPage.tsx')
 const { getCheckoutReadinessError } =
   await import('../src/utils/checkout-readiness.ts')
 const { useAuth } = await import('../src/context/useAuth.ts')
@@ -168,6 +169,7 @@ type TestHarnessProps = {
   includeCartPage?: boolean
   includeCheckoutPage?: boolean
   includeAddressesPage?: boolean
+  includeOrdersPage?: boolean
   requestTimeoutMs?: number
   strictMode?: boolean
 }
@@ -177,6 +179,7 @@ function TestHarness({
   includeCartPage = false,
   includeCheckoutPage = false,
   includeAddressesPage = false,
+  includeOrdersPage = false,
 }: TestHarnessProps) {
   const auth = useAuth()
   const cart = useCart()
@@ -222,6 +225,7 @@ function TestHarness({
       </button>
       {includeCartPage && <CartPage />}
       {includeAddressesPage && <AddressesPage />}
+      {includeOrdersPage && <OrdersPage />}
       {includeCheckoutPage && (
         <>
           <button
@@ -330,6 +334,7 @@ async function mountApp(props: TestHarnessProps = {}) {
           includeCartPage={props.includeCartPage}
           includeCheckoutPage={props.includeCheckoutPage}
           includeAddressesPage={props.includeAddressesPage}
+          includeOrdersPage={props.includeOrdersPage}
         />
       </CartProvider>
     </AuthProvider>
@@ -352,6 +357,199 @@ async function mountApp(props: TestHarnessProps = {}) {
     },
   }
 }
+
+test('Orders page loads the signed-in user history and displays available order details', async () => {
+  const pendingOrders = deferred<Response>()
+  let orderRequestPath = ''
+  let orderRequestToken: string | null = null
+  await writeStoredToken('orders-loading-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'orders-loading-user',
+          name: 'Orders User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/orders/user/orders-loading-user') {
+      orderRequestPath = url.pathname
+      orderRequestToken = new Headers(init?.headers).get('token')
+      return pendingOrders.promise
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeOrdersPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.orders-page .status-message[role="status"]') !== null,
+        'Orders loading state',
+      )
+      pendingOrders.resolve(response({
+        data: [{
+          _id: 'orders-loading-order',
+          createdAt: '2026-12-01T10:00:00.000Z',
+          status: 'delivered',
+          isPaid: true,
+          paymentMethodType: 'cash',
+          totalOrderPrice: 42,
+          cartItems: [{
+            count: 2,
+            price: 21,
+            product: {
+              _id: 'orders-loading-product',
+              title: 'Order product',
+              imageCover: 'https://images.example.test/order-product.jpg',
+            },
+          }],
+        }],
+      }))
+      await waitFor(
+        () => app.container.textContent?.includes('Order product') === true,
+        'order details',
+      )
+      assert.equal(orderRequestPath, '/api/v1/orders/user/orders-loading-user')
+      assert.equal(orderRequestToken, 'orders-loading-token')
+      assert.match(app.container.textContent ?? '', /orders-loading-order/)
+      assert.match(app.container.textContent ?? '', /42 EGP/)
+      assert.match(app.container.textContent ?? '', /delivered/)
+      assert.match(app.container.textContent ?? '', /Paid/)
+      assert.match(app.container.textContent ?? '', /cash/)
+      assert.match(app.container.textContent ?? '', /2 items/)
+    } finally {
+      pendingOrders.resolve(response({ data: [] }))
+      await app.unmount()
+    }
+  })
+})
+
+test('Orders page shows API errors, retries, and renders the empty state', async () => {
+  let orderGetCount = 0
+  await writeStoredToken('orders-retry-token')
+
+  await withMockFetch(async (input) => {
+    const url = new URL(input.toString())
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'orders-retry-user',
+          name: 'Orders Retry User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/orders/user/orders-retry-user') {
+      orderGetCount += 1
+      return orderGetCount === 1
+        ? response({ message: 'Temporary failure' }, 503)
+        : response({ data: [] })
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeOrdersPage: true })
+    try {
+      await waitFor(
+        () => app.container.textContent?.includes('HTTP 503') === true,
+        'Orders API error',
+      )
+      assert.equal(app.container.querySelectorAll('.order-card').length, 0)
+      await click(app.container, '.orders-page__state button')
+      await waitFor(
+        () => app.container.textContent?.includes('No orders yet') === true,
+        'empty Orders state after retry',
+      )
+      assert.equal(orderGetCount, 2)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('Orders page requests and displays only the currently authenticated user history', async () => {
+  const secondUserOrders = deferred<Response>()
+  const secondUserOrderStarted = deferred<void>()
+  const requestedOrderPaths: string[] = []
+  await writeStoredToken('orders-user-a-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'orders-user-a',
+          name: 'Orders User A',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/auth/signin') {
+      return signInResponse(2, 'orders-user-b', 'orders-user-b-token')
+    }
+    if (url.pathname.startsWith('/api/v1/orders/user/')) {
+      requestedOrderPaths.push(url.pathname)
+      assert.equal(method, 'GET')
+      assert.equal(
+        new Headers(init?.headers).get('token'),
+        url.pathname.endsWith('orders-user-a')
+          ? 'orders-user-a-token'
+          : 'orders-user-b-token',
+      )
+      if (url.pathname === '/api/v1/orders/user/orders-user-a') {
+        return response([{ _id: 'user-a-order' }])
+      }
+      if (url.pathname === '/api/v1/orders/user/orders-user-b') {
+        secondUserOrderStarted.resolve()
+        return secondUserOrders.promise
+      }
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeOrdersPage: true })
+    try {
+      await waitFor(
+        () => app.container.textContent?.includes('user-a-order') === true,
+        'first user order',
+      )
+
+      await click(app.container, '[data-logout]')
+      await waitFor(
+        () => app.container.querySelector('[data-auth-status]')?.textContent ===
+          'unauthenticated',
+        'first user logout',
+      )
+      await click(app.container, '[data-login]')
+      await secondUserOrderStarted.promise
+      assert.doesNotMatch(app.container.textContent ?? '', /user-a-order/)
+
+      secondUserOrders.resolve(response([{ _id: 'user-b-order' }]))
+      await waitFor(
+        () => app.container.textContent?.includes('user-b-order') === true,
+        'second user order',
+      )
+      assert.deepEqual(requestedOrderPaths, [
+        '/api/v1/orders/user/orders-user-a',
+        '/api/v1/orders/user/orders-user-b',
+      ])
+      assert.doesNotMatch(app.container.textContent ?? '', /user-a-order/)
+    } finally {
+      secondUserOrders.resolve(response([{ _id: 'user-b-order' }]))
+      await app.unmount()
+    }
+  })
+})
 
 test('Addresses page shows loading and an empty-address state', async () => {
   const pendingAddresses = deferred<Response>()
