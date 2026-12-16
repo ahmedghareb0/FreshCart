@@ -1,4 +1,4 @@
-import { Route, Routes } from 'react-router-dom'
+import { Outlet, Route, Routes } from 'react-router-dom'
 import { ErrorMessage } from './components/common/ErrorMessage'
 import { Loading } from './components/common/Loading'
 import { MainLayout } from './components/layout/MainLayout'
@@ -27,7 +27,7 @@ import { GuestRoute, ProtectedRoute } from './routes/AuthRoutes'
 export default function App() {
   return (
     <Routes>
-      <Route element={<MainLayout />}>
+      <Route element={<MainLayout><Outlet /></MainLayout>}>
         <Route index element={<HomePage />} />
         <Route path="products" element={<ProductsPage />} />
         <Route path="products/:productId" element={<ProductDetailsPage />} />

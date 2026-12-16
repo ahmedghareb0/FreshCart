@@ -1,4 +1,6 @@
-import { Link } from 'react-router-dom'
+"use client"
+
+import Link from 'next/link'
 import { ErrorMessage } from '../components/common/ErrorMessage'
 import { Loading } from '../components/common/Loading'
 import { ProductCard } from '../components/products/ProductCard'
@@ -17,7 +19,7 @@ export function WishlistPage() {
             Keep the products you love together in one place.
           </p>
         </div>
-        <Link className="button button--outline" to="/products">
+        <Link className="button button--outline" href="/products">
           Continue shopping
         </Link>
       </header>
@@ -41,7 +43,7 @@ export function WishlistPage() {
           <span className="wishlist-empty__icon" aria-hidden="true">♡</span>
           <h2>Your wishlist is empty</h2>
           <p>Save products as you browse and they’ll show up here.</p>
-          <Link className="button button--solid" to="/products">
+          <Link className="button button--solid" href="/products">
             Explore products
           </Link>
         </div>

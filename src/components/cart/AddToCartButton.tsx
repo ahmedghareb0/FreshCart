@@ -1,5 +1,8 @@
+"use client"
+
 import { useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import Link from 'next/link'
+import { usePathname, useSearchParams } from 'next/navigation'
 import { useAuth } from '../../context/useAuth'
 import { useCart } from '../../context/useCart'
 import { ApiError } from '../../services/api'
@@ -20,7 +23,8 @@ export function AddToCartButton({
 }) {
   const { status: authStatus, isAuthenticated } = useAuth()
   const cart = useCart()
-  const location = useLocation()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -37,8 +41,9 @@ export function AddToCartButton({
     return (
       <Link
         className={`cart-add-button cart-add-button--${placement} is-guest`}
-        to="/login"
-        state={{ from: location }}
+        href={`/login?redirect=${encodeURIComponent(
+          `${pathname}${searchParams.size ? `?${searchParams.toString()}` : ''}`,
+        )}`}
       >
         Sign in to add to cart
       </Link>

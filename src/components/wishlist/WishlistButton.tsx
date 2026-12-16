@@ -1,5 +1,8 @@
+"use client"
+
 import { useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import Link from 'next/link'
+import { usePathname, useSearchParams } from 'next/navigation'
 import { useAuth } from '../../context/useAuth'
 import { useWishlist } from '../../context/useWishlist'
 import { ApiError } from '../../services/api'
@@ -20,7 +23,8 @@ export function WishlistButton({
 }) {
   const { status: authStatus, isAuthenticated } = useAuth()
   const wishlist = useWishlist()
-  const location = useLocation()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -42,8 +46,9 @@ export function WishlistButton({
     return (
       <Link
         className={`wishlist-button wishlist-button--${placement}`}
-        to="/login"
-        state={{ from: location }}
+        href={`/login?redirect=${encodeURIComponent(
+          `${pathname}${searchParams.size ? `?${searchParams.toString()}` : ''}`,
+        )}`}
         aria-label="Sign in to save this product to your wishlist"
         title="Sign in to save"
       >

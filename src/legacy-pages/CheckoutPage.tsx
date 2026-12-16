@@ -1,3 +1,5 @@
+"use client"
+
 import {
   useCallback,
   useEffect,
@@ -6,7 +8,7 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { Loading } from '../components/common/Loading'
 import { useAuth } from '../context/useAuth'
 import { useCart } from '../context/useCart'
@@ -311,7 +313,7 @@ export function CheckoutPage() {
           <h1 id="checkout-title">Checkout</h1>
           <p className="products-page__intro">Review your cart and delivery details.</p>
         </div>
-        <Link className="button button--outline" to="/cart">Back to cart</Link>
+        <Link className="button button--outline" href="/cart">Back to cart</Link>
       </header>
 
       {visibleAddressesError && (

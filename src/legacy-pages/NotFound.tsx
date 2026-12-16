@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 
 export function NotFound() {
   return (
@@ -8,7 +8,7 @@ export function NotFound() {
       <p className="page-placeholder__description">
         We couldn’t find the page you’re looking for.
       </p>
-      <Link className="button button--solid" to="/">Back to home</Link>
+      <Link className="button button--solid" href="/">Back to home</Link>
     </section>
   )
 }

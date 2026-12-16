@@ -1,5 +1,7 @@
+'use client'
+
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import {
   ApiError,
   InvalidResponseError,
@@ -81,7 +83,7 @@ export function EntityDetailsPage<T extends CatalogEntity>({
     return (
       <section className="entity-detail-state">
         <ErrorMessage message="This link is invalid." />
-        <Link className="button button--outline" to={collectionPath}>
+        <Link className="button button--outline" href={collectionPath}>
           Back to {collectionLabel}
         </Link>
       </section>
@@ -106,7 +108,7 @@ export function EntityDetailsPage<T extends CatalogEntity>({
             Try again
           </button>
         )}
-        <Link className="text-link" to={collectionPath}>
+        <Link className="text-link" href={collectionPath}>
           Back to {collectionLabel}
         </Link>
       </section>
@@ -123,7 +125,7 @@ export function EntityDetailsPage<T extends CatalogEntity>({
 
   return (
     <section className="entity-details" aria-labelledby="entity-details-title">
-      <Link className="text-link entity-details__back" to={collectionPath}>
+      <Link className="text-link entity-details__back" href={collectionPath}>
         ← Back to {kind === 'category' ? 'categories' : 'brands'}
       </Link>
       <header className="entity-details__header">

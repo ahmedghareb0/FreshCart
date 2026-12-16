@@ -1,5 +1,7 @@
+"use client"
+
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { BrandCard } from '../components/brands/BrandCard'
 import { CategoryCard } from '../components/categories/CategoryCard'
 import { ErrorMessage } from '../components/common/ErrorMessage'
@@ -94,7 +96,7 @@ function SectionHeading({
         {description && <p className="home-section__description">{description}</p>}
       </div>
       {to && linkText && (
-        <Link className="home-section__link" to={to}>
+        <Link className="home-section__link" href={to}>
           {linkText} <span aria-hidden="true">→</span>
         </Link>
       )}
@@ -191,7 +193,7 @@ export function HomePage() {
             Explore useful finds, trusted brands, and everyday favorites all in
             one place.
           </p>
-          <Link className="button button--solid home-hero__cta" to="/products">
+          <Link className="button button--solid home-hero__cta" href="/products">
             Shop all products
           </Link>
           <div className="home-hero__notes" aria-label="Store highlights">
@@ -204,7 +206,7 @@ export function HomePage() {
           {heroProduct ? (
             <Link
               className="home-hero__product"
-              to={`/products/${encodeURIComponent(heroProduct._id)}`}
+              href={`/products/${encodeURIComponent(heroProduct._id)}`}
               aria-label={`Explore ${heroProduct.title}`}
             >
               <span className="home-hero__product-label">A FreshCart find</span>
@@ -266,7 +268,7 @@ export function HomePage() {
           <p className="eyebrow">Your next favorite</p>
           <h2>Good things are easier to find.</h2>
           <p>Browse brands and discover products selected from the live catalog.</p>
-          <Link className="button button--promo" to="/brands">
+          <Link className="button button--promo" href="/brands">
             Explore brands
           </Link>
         </article>
@@ -274,7 +276,7 @@ export function HomePage() {
           <p className="eyebrow">A fresh perspective</p>
           <h2>Make room for everyday essentials.</h2>
           <p>Explore collections for home, style, technology, and more.</p>
-          <Link className="button button--promo" to="/categories">
+          <Link className="button button--promo" href="/categories">
             Browse categories
           </Link>
         </article>
@@ -336,7 +338,7 @@ export function HomePage() {
             products and collections.
           </p>
         </div>
-        <Link className="button button--outline" to="/products">
+        <Link className="button button--outline" href="/products">
           Explore the shop
         </Link>
       </section>

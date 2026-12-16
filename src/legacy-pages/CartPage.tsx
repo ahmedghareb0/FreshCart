@@ -1,5 +1,7 @@
+"use client"
+
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { ErrorMessage } from '../components/common/ErrorMessage'
 import { Loading } from '../components/common/Loading'
 import { useCart } from '../context/useCart'
@@ -52,14 +54,14 @@ function CartLine({ item }: { item: CartItem }) {
     <article className="cart-line">
       <Link
         className="cart-line__image"
-        to={`/products/${encodeURIComponent(product._id)}`}
+        href={`/products/${encodeURIComponent(product._id)}`}
         aria-label={`View ${product.title}`}
       >
         <img src={product.imageCover} alt={product.title} />
       </Link>
       <div className="cart-line__details">
         <p className="cart-line__category">{product.category.name}</p>
-        <h2><Link to={`/products/${encodeURIComponent(product._id)}`}>{product.title}</Link></h2>
+        <h2><Link href={`/products/${encodeURIComponent(product._id)}`}>{product.title}</Link></h2>
         <p className="cart-line__price">{formatPrice(item.price)} <span>each</span></p>
         <div className="cart-line__controls">
           <div className="quantity-control" aria-label={`Quantity for ${product.title}`}>
@@ -169,7 +171,7 @@ export function CartPage() {
           <span className="cart-empty__icon" aria-hidden="true">🛒</span>
           <h2>Your cart is empty</h2>
           <p>Browse the catalog and add something you love.</p>
-          <Link className="button button--solid" to="/products">
+          <Link className="button button--solid" href="/products">
             Continue shopping
           </Link>
         </div>
@@ -214,10 +216,10 @@ export function CartPage() {
               <p className="cart-summary__note">
                 Totals are calculated from the validated product prices and quantities. Tax, shipping, and coupon adjustments are not estimated here.
               </p>
-              <Link className="button button--solid cart-summary__continue" to="/products">
+              <Link className="button button--solid cart-summary__continue" href="/products">
                 Continue shopping
               </Link>
-              <Link className="button button--outline cart-summary__checkout" to="/checkout">
+              <Link className="button button--outline cart-summary__checkout" href="/checkout">
                 Proceed to checkout
               </Link>
             </aside>

@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import type { Brand } from '../../types/entities'
 
 type BrandCardProps = {
@@ -10,7 +10,7 @@ export function BrandCard({ brand }: BrandCardProps) {
     <article className="entity-card">
       <Link
         className="entity-card__image-link"
-        to={`/brands/${encodeURIComponent(brand._id)}`}
+        href={`/brands/${encodeURIComponent(brand._id)}`}
         aria-label={`View ${brand.name} brand`}
       >
         <img
@@ -21,7 +21,7 @@ export function BrandCard({ brand }: BrandCardProps) {
         />
       </Link>
       <h2 className="entity-card__title">
-        <Link to={`/brands/${encodeURIComponent(brand._id)}`}>
+        <Link href={`/brands/${encodeURIComponent(brand._id)}`}>
           {brand.name}
         </Link>
       </h2>

@@ -1,5 +1,7 @@
+"use client"
+
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { ErrorMessage } from '../components/common/ErrorMessage'
 import { Loading } from '../components/common/Loading'
 import { ProductCard } from '../components/products/ProductCard'
@@ -107,7 +109,9 @@ function PriceFilter({ initialMin, initialMax, onApply }: PriceFilterProps) {
 }
 
 export function ProductsPage() {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
   const [productState, setProductState] = useState<{
     key: string
     response?: PaginatedResponse<Product>
@@ -203,45 +207,48 @@ export function ProductsPage() {
     filtersState.attempt === filtersRetryCount ? filtersState.error : undefined
 
   function updateQuery(key: string, value: string) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      next.delete('page')
-      if (value) {
-        next.set(key, value)
-      } else {
-        next.delete(key)
-      }
-      return next
+    const next = new URLSearchParams(searchParams.toString())
+    next.delete('page')
+    if (value) {
+      next.set(key, value)
+    } else {
+      next.delete(key)
+    }
+    const queryString = next.toString()
+    router.replace(queryString ? `${pathname}?${queryString}` : pathname, {
+      scroll: false,
     })
   }
 
   function handlePriceApply(minPrice: string, maxPrice: string) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      next.delete('page')
-      if (minPrice) {
-        next.set('price[gte]', minPrice)
-      } else {
-        next.delete('price[gte]')
-      }
-      if (maxPrice) {
-        next.set('price[lte]', maxPrice)
-      } else {
-        next.delete('price[lte]')
-      }
-      return next
+    const next = new URLSearchParams(searchParams.toString())
+    next.delete('page')
+    if (minPrice) {
+      next.set('price[gte]', minPrice)
+    } else {
+      next.delete('price[gte]')
+    }
+    if (maxPrice) {
+      next.set('price[lte]', maxPrice)
+    } else {
+      next.delete('price[lte]')
+    }
+    const queryString = next.toString()
+    router.replace(queryString ? `${pathname}?${queryString}` : pathname, {
+      scroll: false,
     })
   }
 
   function goToPage(page: number) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      if (page > 1) {
-        next.set('page', String(page))
-      } else {
-        next.delete('page')
-      }
-      return next
+    const next = new URLSearchParams(searchParams.toString())
+    if (page > 1) {
+      next.set('page', String(page))
+    } else {
+      next.delete('page')
+    }
+    const queryString = next.toString()
+    router.replace(queryString ? `${pathname}?${queryString}` : pathname, {
+      scroll: false,
     })
   }
 
@@ -274,7 +281,7 @@ export function ProductsPage() {
               className="text-button"
               type="button"
               onClick={() => {
-                setSearchParams(new URLSearchParams())
+                router.replace(pathname, { scroll: false })
               }}
             >
               Clear all

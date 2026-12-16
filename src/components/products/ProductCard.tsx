@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { AddToCartButton } from '../cart/AddToCartButton'
 import { WishlistButton } from '../wishlist/WishlistButton'
 import type { Product } from '../../types/entities'
@@ -17,7 +17,7 @@ export function ProductCard({ product }: ProductCardProps) {
       <WishlistButton productId={product._id} />
       <Link
         className="product-card__image-link"
-        to={`/products/${encodeURIComponent(product._id)}`}
+        href={`/products/${encodeURIComponent(product._id)}`}
         aria-label={`View ${product.title}`}
       >
         <img
@@ -30,7 +30,7 @@ export function ProductCard({ product }: ProductCardProps) {
       <div className="product-card__content">
         <p className="product-card__category">{product.category.name}</p>
         <h2 className="product-card__title">
-          <Link to={`/products/${encodeURIComponent(product._id)}`}>
+          <Link href={`/products/${encodeURIComponent(product._id)}`}>
             {product.title}
           </Link>
         </h2>

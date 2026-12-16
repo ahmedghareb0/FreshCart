@@ -1,5 +1,8 @@
+"use client"
+
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import Link from 'next/link'
+import { useParams } from 'next/navigation'
 import {
   ApiError,
   InvalidResponseError,
@@ -19,7 +22,7 @@ const priceFormatter = new Intl.NumberFormat('en-EG', {
 const PRODUCT_ID_PATTERN = /^[a-f\d]{24}$/i
 
 export function ProductDetailsPage() {
-  const { productId } = useParams()
+  const { productId } = useParams<{ productId: string }>()
   const [productState, setProductState] = useState<{
     key: string
     product?: Product
@@ -82,7 +85,7 @@ export function ProductDetailsPage() {
     return (
       <section className="product-detail-state">
         <ErrorMessage message="This product link is invalid." />
-        <Link className="button button--outline" to="/products">
+        <Link className="button button--outline" href="/products">
           Back to products
         </Link>
       </section>
@@ -107,7 +110,7 @@ export function ProductDetailsPage() {
             Try again
           </button>
         )}
-        <Link className="text-link" to="/products">Back to products</Link>
+        <Link className="text-link" href="/products">Back to products</Link>
       </section>
     )
   }
@@ -124,7 +127,7 @@ export function ProductDetailsPage() {
 
   return (
     <section className="product-details" aria-labelledby="product-title">
-      <Link className="text-link product-details__back" to="/products">
+      <Link className="text-link product-details__back" href="/products">
         ← Back to products
       </Link>
       <div className="product-details__layout">

@@ -1,3 +1,5 @@
+"use client"
+
 import { BrandCard } from '../components/brands/BrandCard'
 import { EntityCollectionPage } from '../components/common/EntityCollectionPage'
 import { getBrands } from '../services/brands.service'

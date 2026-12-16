@@ -1,10 +1,10 @@
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 
 export function Footer() {
   return (
     <footer className="site-footer">
       <div className="container site-footer__content">
-        <Link className="brand brand--footer" to="/">
+        <Link className="brand brand--footer" href="/">
           <span className="brand__mark" aria-hidden="true">F</span>
           <span>Fresh<span className="brand__accent">Cart</span></span>
         </Link>

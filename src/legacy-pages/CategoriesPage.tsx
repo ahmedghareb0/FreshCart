@@ -1,3 +1,5 @@
+"use client"
+
 import { CategoryCard } from '../components/categories/CategoryCard'
 import { EntityCollectionPage } from '../components/common/EntityCollectionPage'
 import { getCategories } from '../services/categories.service'

@@ -1,5 +1,8 @@
+"use client"
+
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import Link from 'next/link'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { ApiError } from '../services/api'
 import {
   changePassword,
@@ -8,7 +11,7 @@ import {
   verifyResetCode,
 } from '../services/auth.service'
 import { useAuth } from '../context/useAuth'
-import { getRequestedPath } from '../utils/auth-routes'
+import { getRequestedPathFromSearch } from '../utils/auth-routes'
 import { ErrorMessage } from '../components/common/ErrorMessage'
 import type {
   ChangePasswordRequest,
@@ -120,20 +123,14 @@ function AuthForm({
 
 export function LoginPage() {
   const { login } = useAuth()
-  const navigate = useNavigate()
-  const location = useLocation()
+  const router = useRouter()
+  const searchParams = useSearchParams()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [rememberMe, setRememberMe] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const state = location.state as unknown
-  const accountCreated = typeof state === 'object' && state !== null &&
-    'accountCreated' in state && state.accountCreated === true
-  const passwordReset = typeof state === 'object' && state !== null &&
-    'passwordReset' in state && state.passwordReset === true
-  const sessionExpired = typeof state === 'object' && state !== null &&
-    'sessionExpired' in state && state.sessionExpired === true
+  const notice = searchParams.get('notice') ?? ''
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -141,7 +138,7 @@ export function LoginPage() {
     setError(null)
     try {
       await login({ email: email.trim(), password }, rememberMe)
-      navigate(getRequestedPath(state) ?? '/', { replace: true })
+      router.replace(getRequestedPathFromSearch(window.location.search) ?? '/')
     } catch (cause) {
       setError(requestError(cause))
     } finally {
@@ -154,21 +151,21 @@ export function LoginPage() {
       eyebrow="Welcome back"
       title="Sign in to FreshCart"
       description="Access your account to continue."
-      footer={<>New to FreshCart? <Link to="/register">Create an account</Link></>}
+      footer={<>New to FreshCart? <Link href="/register">Create an account</Link></>}
     >
       <AuthForm
         onSubmit={submit}
         error={error ?? (
-          sessionExpired
+          notice === 'session-expired'
             ? 'Your session expired. Sign in again to continue.'
             : null
         )}
         busy={busy}
         submitLabel="Sign in"
         success={
-          accountCreated
+          notice === 'account-created'
             ? 'Your account was created. Sign in to continue.'
-            : passwordReset
+            : notice === 'password-reset'
               ? 'Your password was updated. Sign in with your new password.'
               : null
         }
@@ -180,7 +177,7 @@ export function LoginPage() {
             <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
             <span>Remember me</span>
           </label>
-          <Link className="auth-text-link" to="/forgot-password">Forgot password?</Link>
+          <Link className="auth-text-link" href="/forgot-password">Forgot password?</Link>
         </div>
       </AuthForm>
     </AuthFrame>
@@ -189,7 +186,7 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const { register } = useAuth()
-  const navigate = useNavigate()
+  const router = useRouter()
   const [fields, setFields] = useState<SignupRequest>({
     name: '',
     email: '',
@@ -214,10 +211,7 @@ export function RegisterPage() {
     setError(null)
     try {
       const hasSession = await register({ ...fields, name: fields.name.trim(), email: fields.email.trim(), phone: fields.phone.trim() })
-      navigate(hasSession ? '/' : '/login', {
-        replace: true,
-        state: hasSession ? undefined : { accountCreated: true },
-      })
+      router.replace(hasSession ? '/' : '/login?notice=account-created')
     } catch (cause) {
       setError(requestError(cause))
     } finally {
@@ -230,7 +224,7 @@ export function RegisterPage() {
       eyebrow="Join FreshCart"
       title="Create your account"
       description="A few details are all you need to get started."
-      footer={<>Already have an account? <Link to="/login">Sign in</Link></>}
+      footer={<>Already have an account? <Link href="/login">Sign in</Link></>}
     >
       <AuthForm onSubmit={submit} error={error} busy={busy} submitLabel="Create account">
         <AuthField label="Full name" name="register-name" autoComplete="name" value={fields.name} onChange={(value) => update('name', value)} />
@@ -269,18 +263,18 @@ export function ForgotPasswordPage() {
       eyebrow="Account recovery"
       title="Forgot your password?"
       description="Enter your email to begin the password recovery process."
-      footer={<>Remembered it? <Link to="/login">Back to sign in</Link></>}
+      footer={<>Remembered it? <Link href="/login">Back to sign in</Link></>}
     >
       <AuthForm onSubmit={submit} error={error} busy={busy} submitLabel="Send recovery request" success={success}>
         <AuthField label="Email address" name="forgot-email" type="email" autoComplete="email" value={email} onChange={setEmail} />
-        {success && <Link className="auth-text-link" to="/verify-reset-code">Enter your reset code</Link>}
+        {success && <Link className="auth-text-link" href="/verify-reset-code">Enter your reset code</Link>}
       </AuthForm>
     </AuthFrame>
   )
 }
 
 export function VerifyResetCodePage() {
-  const navigate = useNavigate()
+  const router = useRouter()
   const [resetCode, setResetCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -294,7 +288,7 @@ export function VerifyResetCodePage() {
     try {
       await verifyResetCode({ resetCode: resetCode.trim() } satisfies VerifyResetCodeRequest)
       setSuccess('Code accepted. Continue to set a new password.')
-      navigate('/reset-password', { replace: true })
+      router.replace('/reset-password')
     } catch (cause) {
       setError(requestError(cause))
     } finally {
@@ -307,7 +301,7 @@ export function VerifyResetCodePage() {
       eyebrow="Account recovery"
       title="Verify your reset code"
       description="Enter the code you received to continue."
-      footer={<>Need to restart? <Link to="/forgot-password">Request another code</Link></>}
+      footer={<>Need to restart? <Link href="/forgot-password">Request another code</Link></>}
     >
       <AuthForm onSubmit={submit} error={error} busy={busy} submitLabel="Verify code" success={success}>
         <AuthField label="Reset code" name="reset-code" value={resetCode} onChange={setResetCode} autoComplete="one-time-code" />
@@ -317,7 +311,7 @@ export function VerifyResetCodePage() {
 }
 
 export function ResetPasswordPage() {
-  const navigate = useNavigate()
+  const router = useRouter()
   const [email, setEmail] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -337,7 +331,7 @@ export function ResetPasswordPage() {
     try {
       await resetPassword({ email: email.trim(), newPassword } satisfies ResetPasswordRequest)
       setSuccess('Password updated. You can now sign in with your new password.')
-      navigate('/login', { replace: true, state: { passwordReset: true } })
+      router.replace('/login?notice=password-reset')
     } catch (cause) {
       setError(requestError(cause))
     } finally {
@@ -350,7 +344,7 @@ export function ResetPasswordPage() {
       eyebrow="Account recovery"
       title="Set a new password"
       description="Enter the account email and choose a new password."
-      footer={<>Return to <Link to="/login">sign in</Link></>}
+      footer={<>Return to <Link href="/login">sign in</Link></>}
     >
       <AuthForm onSubmit={submit} error={error} busy={busy} submitLabel="Reset password" success={success}>
         <AuthField label="Email address" name="reset-email" type="email" autoComplete="email" value={email} onChange={setEmail} />
@@ -363,7 +357,8 @@ export function ResetPasswordPage() {
 
 export function ChangePasswordPage() {
   const { token, logout } = useAuth()
-  const navigate = useNavigate()
+  const pathname = usePathname()
+  const router = useRouter()
   const sessionExpiryHandledRef = useRef(false)
   const [fields, setFields] = useState<ChangePasswordRequest>({
     currentPassword: '',
@@ -402,10 +397,9 @@ export function ChangePasswordPage() {
         }
         sessionExpiryHandledRef.current = true
         logout()
-        navigate('/login', {
-          replace: true,
-          state: { sessionExpired: true },
-        })
+        router.replace(
+          `/login?notice=session-expired&redirect=${encodeURIComponent(pathname)}`,
+        )
         return
       }
       setError(requestError(cause))

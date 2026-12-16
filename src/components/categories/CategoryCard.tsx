@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import type { Category } from '../../types/entities'
 
 type CategoryCardProps = {
@@ -10,7 +10,7 @@ export function CategoryCard({ category }: CategoryCardProps) {
     <article className="entity-card">
       <Link
         className="entity-card__image-link"
-        to={`/categories/${encodeURIComponent(category._id)}`}
+        href={`/categories/${encodeURIComponent(category._id)}`}
         aria-label={`View ${category.name} category`}
       >
         <img
@@ -21,7 +21,7 @@ export function CategoryCard({ category }: CategoryCardProps) {
         />
       </Link>
       <h2 className="entity-card__title">
-        <Link to={`/categories/${encodeURIComponent(category._id)}`}>
+        <Link href={`/categories/${encodeURIComponent(category._id)}`}>
           {category.name}
         </Link>
       </h2>

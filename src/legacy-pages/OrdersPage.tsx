@@ -1,5 +1,7 @@
+"use client"
+
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import Link from 'next/link'
 import { ErrorMessage } from '../components/common/ErrorMessage'
 import { Loading } from '../components/common/Loading'
 import { useAuth } from '../context/useAuth'
@@ -228,7 +230,7 @@ export function OrdersPage() {
             </p>
           )}
         </div>
-        <Link className="button button--outline" to="/products">
+        <Link className="button button--outline" href="/products">
           Continue shopping
         </Link>
       </header>
@@ -250,7 +252,7 @@ export function OrdersPage() {
         <div className="orders-empty">
           <h2>No orders yet</h2>
           <p>Your completed orders will appear here.</p>
-          <Link className="button button--solid" to="/products">
+          <Link className="button button--solid" href="/products">
             Browse products
           </Link>
         </div>

@@ -1,5 +1,7 @@
+'use client'
+
 import { useEffect, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   ApiError,
   InvalidResponseError,
@@ -46,7 +48,9 @@ export function EntityCollectionPage<T>({
   renderCard,
   getKey,
 }: EntityCollectionPageProps<T>) {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
   const [retryCount, setRetryCount] = useState(0)
   const [resultState, setResultState] = useState<{
     key: string
@@ -78,14 +82,15 @@ export function EntityCollectionPage<T>({
   const isLoading = resultState.key !== requestKey
 
   function changePage(nextPage: number) {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      if (nextPage > 1) {
-        next.set('page', String(nextPage))
-      } else {
-        next.delete('page')
-      }
-      return next
+    const next = new URLSearchParams(searchParams.toString())
+    if (nextPage > 1) {
+      next.set('page', String(nextPage))
+    } else {
+      next.delete('page')
+    }
+    const queryString = next.toString()
+    router.replace(queryString ? `${pathname}?${queryString}` : pathname, {
+      scroll: false,
     })
   }
 
