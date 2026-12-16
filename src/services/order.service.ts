@@ -50,6 +50,7 @@ export function createCashOrder(
   cartId: string,
   address: ShippingAddress,
   version: CashOrderVersion,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const request = cashOrderRequest(address, version)
   return apiRequest<unknown>(
@@ -58,6 +59,7 @@ export function createCashOrder(
       method: 'POST',
       token,
       body: request,
+      signal,
     },
   )
 }

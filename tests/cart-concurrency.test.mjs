@@ -51,6 +51,14 @@ function mutationCallbacks(session, operation, mutate, overrides = {}) {
   }
 }
 
+function checkoutCallbacks(execute, overrides = {}) {
+  return {
+    execute,
+    isSessionCurrent: () => true,
+    ...overrides,
+  }
+}
+
 let nextSessionGeneration = 1
 
 function activate(coordinator, token) {
@@ -541,4 +549,151 @@ test('mutation locks release after success, API failure, and thrown exceptions',
   assert.equal(next.status, 'failure')
   assert.equal(coordinator.pendingOperation(session), null)
   assert.deepEqual(pendingChanges, [true, false, true, false, true, false])
+})
+
+test('a pending cart mutation blocks checkout under the same token lock', async () => {
+  const coordinator = new CartConcurrencyCoordinator()
+  const response = deferred()
+  const started = deferred()
+  let postCount = 0
+
+  await withMockFetch(async () => {
+    postCount += 1
+    started.resolve()
+    return response.promise
+  }, async () => {
+    const session = activate(coordinator, 'checkout-lock-token')
+    const mutation = coordinator.runMutation(
+      session,
+      mutationCallbacks(
+        session,
+        { kind: 'item', productId: 'item-a' },
+        (token) => addToCart(token, 'item-a'),
+      ),
+    )
+    await started.promise
+
+    const checkout = await coordinator.reserveCheckout(
+      session,
+      checkoutCallbacks(async () => 'order-result'),
+    )
+    assert.deepEqual(checkout, {
+      status: 'blocked',
+      reason: 'operation-in-progress',
+    })
+    assert.equal(postCount, 1)
+
+    response.resolve(jsonResponse({ message: 'Added' }))
+    assert.deepEqual(await mutation, { status: 'success' })
+  })
+})
+
+test('checkout reservation blocks cart mutations and concurrent checkout instances', async () => {
+  const coordinatorA = new CartConcurrencyCoordinator()
+  const coordinatorB = new CartConcurrencyCoordinator()
+  const checkoutResponse = deferred()
+  const checkoutStarted = deferred()
+  const requests = []
+
+  await withMockFetch(async (_input, init) => {
+    requests.push(init.method)
+    checkoutStarted.resolve()
+    return checkoutResponse.promise
+  }, async () => {
+    const sessionA = activate(coordinatorA, 'checkout-lock-token')
+    const sessionB = activate(coordinatorB, 'checkout-lock-token')
+    const checkout = coordinatorA.reserveCheckout(
+      sessionA,
+      checkoutCallbacks(async () => {
+        await fetch('/mock-checkout', { method: 'POST' })
+        return 'order-result'
+      }),
+    )
+    await checkoutStarted.promise
+
+    const blockedMutation = await coordinatorB.runMutation(
+      sessionB,
+      mutationCallbacks(
+        sessionB,
+        { kind: 'clear' },
+        (token) => clearCart(token),
+      ),
+    )
+    const blockedCheckout = await coordinatorB.reserveCheckout(
+      sessionB,
+      checkoutCallbacks(async () => {
+        requests.push('duplicate-checkout')
+      }),
+    )
+    assert.deepEqual(blockedMutation, {
+      status: 'blocked',
+      reason: 'operation-in-progress',
+    })
+    assert.deepEqual(blockedCheckout, {
+      status: 'blocked',
+      reason: 'operation-in-progress',
+    })
+    assert.deepEqual(requests, ['POST'])
+
+    checkoutResponse.resolve(jsonResponse({ message: 'Accepted' }))
+    assert.deepEqual(await checkout, {
+      status: 'success',
+      value: 'order-result',
+    })
+  })
+})
+
+test('checkout locks isolate tokens and remain held after provider deactivation', async () => {
+  const coordinatorA = new CartConcurrencyCoordinator()
+  const coordinatorB = new CartConcurrencyCoordinator()
+  const coordinatorDifferentToken = new CartConcurrencyCoordinator()
+  const pendingCheckout = deferred()
+  const checkoutStarted = deferred()
+  let checkoutExecutions = 0
+
+  const sessionA = activate(coordinatorA, 'checkout-remount-token')
+  const sessionB = activate(coordinatorB, 'checkout-remount-token')
+  const sessionC = activate(coordinatorDifferentToken, 'different-checkout-token')
+
+  const firstCheckout = coordinatorA.reserveCheckout(
+    sessionA,
+    checkoutCallbacks(async () => {
+      checkoutExecutions += 1
+      checkoutStarted.resolve()
+      return pendingCheckout.promise
+    }),
+  )
+  await checkoutStarted.promise
+  coordinatorA.deactivate(sessionA)
+
+  const blockedRemountCheckout = await coordinatorB.reserveCheckout(
+    sessionB,
+    checkoutCallbacks(async () => {
+      checkoutExecutions += 1
+    }),
+  )
+  assert.deepEqual(blockedRemountCheckout, {
+    status: 'blocked',
+    reason: 'operation-in-progress',
+  })
+
+  const independentCheckout = coordinatorDifferentToken.reserveCheckout(
+    sessionC,
+    checkoutCallbacks(async () => 'different-token-result'),
+  )
+  assert.deepEqual(await independentCheckout, {
+    status: 'success',
+    value: 'different-token-result',
+  })
+  assert.equal(checkoutExecutions, 1)
+
+  pendingCheckout.resolve('first-result')
+  assert.deepEqual(await firstCheckout, { status: 'stale' })
+  assert.deepEqual(
+    await coordinatorB.reserveCheckout(
+      sessionB,
+      checkoutCallbacks(async () => 'after-release'),
+    ),
+    { status: 'success', value: 'after-release' },
+  )
 })

@@ -1,12 +1,19 @@
 import { createContext } from 'react'
 import type { CartItem } from '../types/cart'
 import type {
+  CheckoutReservationResult,
   CartReconciliationReason,
   CartOperationResult,
 } from '../utils/cart-concurrency'
 
+export type CheckoutReservationRequest<T> = {
+  execute: (signal: AbortSignal) => Promise<T>
+}
+
 export type { CartItem } from '../types/cart'
 export type {
+  CheckoutBlockReason,
+  CheckoutReservationResult,
   CartOperationResult,
   CartReconciliationReason,
 } from '../utils/cart-concurrency'
@@ -37,6 +44,9 @@ export type CartContextValue = {
   clear: () => Promise<CartOperationResult>
   apply: (couponName: string) => Promise<CartOperationResult>
   clearCouponFeedback: () => void
+  reserveCheckout: <T>(
+    callbacks: CheckoutReservationRequest<T>,
+  ) => Promise<CheckoutReservationResult<T>>
 }
 
 export const CartContext = createContext<CartContextValue | null>(null)

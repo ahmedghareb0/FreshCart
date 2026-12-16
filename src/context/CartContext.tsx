@@ -28,9 +28,15 @@ import {
   type CartOperationResult,
   type CartPendingOperation,
   type CartSession,
+  type CheckoutReservationResult,
 } from '../utils/cart-concurrency'
 import { useAuth } from './useAuth'
-import { CartContext, type CartContextValue, type CartItem } from './cart-context'
+import {
+  CartContext,
+  type CartContextValue,
+  type CartItem,
+  type CheckoutReservationRequest,
+} from './cart-context'
 
 type CartStatus = 'idle' | 'loading' | 'success' | 'error'
 
@@ -57,6 +63,7 @@ type CartRequest = {
   version: number
   ownershipId?: string
   storageRevision?: string
+  userId: string | null
   promise: Promise<CartSnapshot>
 }
 
@@ -75,13 +82,15 @@ function requestCart(
   session: CartSession,
   version: number,
   timeoutMs: number,
+  userId: string | null,
 ): Promise<CartSnapshot> {
   const existing = requestsBySession.get(session.generation)
   if (
     existing?.token === session.token &&
     existing.version === version &&
     existing.ownershipId === session.ownershipId &&
-    existing.storageRevision === session.storageRevision
+    existing.storageRevision === session.storageRevision &&
+    existing.userId === userId
   ) {
     return existing.promise
   }
@@ -95,6 +104,7 @@ function requestCart(
     version,
     ownershipId: session.ownershipId,
     storageRevision: session.storageRevision,
+    userId,
     promise,
   }
   requestsBySession.set(session.generation, request)
@@ -136,6 +146,7 @@ export function CartProvider({
     sessionStorageRevision,
     status: authStatus,
     token,
+    userId,
     logout,
   } = useAuth()
   const coordinatorRef = useRef<CartConcurrencyCoordinator | null>(null)
@@ -204,11 +215,12 @@ export function CartProvider({
     }
 
     try {
-      const { items, cartId } = await requestCart(
+      const snapshot = await requestCart(
         requestsBySession,
         requestSession,
         requestVersion,
         requestTimeoutMs,
+        userId,
       )
       if (
         coordinator.isCurrentRequest(requestSession, requestVersion) &&
@@ -224,8 +236,8 @@ export function CartProvider({
         )
         setState({
           session: requestSession,
-          items,
-          cartId,
+          items: snapshot.items,
+          cartId: snapshot.cartId,
           status: 'success',
           error: null,
           syncError: null,
@@ -275,6 +287,7 @@ export function CartProvider({
     logout,
     requestsBySession,
     requestTimeoutMs,
+    userId,
   ])
 
   const refresh = useCallback(
@@ -495,6 +508,47 @@ export function CartProvider({
     setCouponError(null)
   }, [])
 
+  const reserveCheckout = useCallback(
+    <T,>(
+      callbacks: CheckoutReservationRequest<T>,
+    ): Promise<CheckoutReservationResult<T>> => {
+      if (
+        !session ||
+        !isAuthenticated ||
+        !isSessionGenerationCurrent(session.generation, session.ownershipId)
+      ) {
+        return Promise.resolve({
+          status: 'blocked',
+          reason: 'session-inactive',
+        })
+      }
+      if (!sameSession(state.session, session) || state.status !== 'success') {
+        return Promise.resolve({
+          status: 'blocked',
+          reason: 'cart-not-ready',
+        })
+      }
+
+      return coordinator.reserveCheckout(session, {
+        execute: () => withCartRequestTimeout(
+          callbacks.execute,
+          requestTimeoutMs,
+        ),
+        isSessionCurrent: () =>
+          isSessionGenerationCurrent(session.generation, session.ownershipId),
+      })
+    },
+    [
+      coordinator,
+      isAuthenticated,
+      isSessionGenerationCurrent,
+      requestTimeoutMs,
+      session,
+      state.session,
+      state.status,
+    ],
+  )
+
   const pendingOperation = session
     ? coordinator.pendingOperation(session)
     : null
@@ -556,6 +610,7 @@ export function CartProvider({
       clear,
       apply,
       clearCouponFeedback,
+      reserveCheckout,
     }),
     [
       items,
@@ -582,6 +637,7 @@ export function CartProvider({
       clear,
       apply,
       clearCouponFeedback,
+      reserveCheckout,
     ],
   )
 

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from 'react'
 import Link from 'next/link'
@@ -17,6 +18,19 @@ import { ApiError } from '../services/api'
 import { createCashOrder } from '../services/order.service'
 import type { Address, AddressInput } from '../types/address'
 import type { CashOrderVersion } from '../types/order'
+import {
+  CashOrderSafetyError,
+  getCashCartSnapshotKey,
+  getCashOrderBlockReason,
+  getCashOrderOutcome,
+  loadCashOrderOutcome,
+  markCashOrderCartRefreshFailed,
+  markCashOrderOutcomeUnknown,
+  markCashOrderSucceeded,
+  reserveCashOrder,
+  subscribeCashOrderOutcome,
+} from '../utils/cash-order-outcomes'
+import { getCheckoutReadinessError } from '../utils/checkout-readiness'
 
 const priceFormatter = new Intl.NumberFormat('en-EG', {
   maximumFractionDigits: 2,
@@ -29,6 +43,45 @@ const EMPTY_ADDRESS: AddressInput = {
   city: '',
 }
 
+type CheckoutSessionIdentity = {
+  token: string | null
+  generation: number
+  ownershipId: string | null
+}
+
+type CashOrderState =
+  | { status: 'idle' }
+  | { status: 'submitting'; session: CheckoutSessionIdentity }
+  | {
+      status: 'succeeded'
+      session: CheckoutSessionIdentity
+      cartRefreshFailed: boolean
+    }
+  | {
+      status: 'failed'
+      session: CheckoutSessionIdentity
+      message: string
+    }
+  | {
+      status: 'unknown'
+      session: CheckoutSessionIdentity
+      message: string
+    }
+
+type ActiveCheckoutSubmission = {
+  id: symbol
+  session: CheckoutSessionIdentity
+}
+
+function sameCheckoutSession(
+  first: CheckoutSessionIdentity,
+  second: CheckoutSessionIdentity,
+): boolean {
+  return first.token === second.token &&
+    first.generation === second.generation &&
+    first.ownershipId === second.ownershipId
+}
+
 function formatPrice(value: number): string {
   return `${priceFormatter.format(value)} EGP`
 }
@@ -38,6 +91,25 @@ function requestError(error: unknown): string {
     return `Request failed (HTTP ${error.status}).`
   }
   return error instanceof Error ? error.message : 'The request failed.'
+}
+
+function cashOrderBlockMessage(
+  reason: ReturnType<typeof getCashOrderBlockReason>,
+): string | null {
+  switch (reason) {
+    case 'user-identity-unavailable':
+      return 'Your verified account ID is unavailable. Cash checkout is disabled to prevent duplicate orders.'
+    case 'outcome-pending':
+      return 'A previous Cash Order attempt is still pending. Its result has not been confirmed; do not retry until the server can verify it.'
+    case 'outcome-succeeded':
+      return 'A previous Cash Order received a successful HTTP response. Another Cash Order is blocked until its result is verified with the server.'
+    case 'outcome-unknown':
+      return 'A previous Cash Order has an unknown outcome. It cannot be retried safely until the server confirms its result.'
+    case 'registry-unavailable':
+      return 'Cash checkout is disabled because its persistent safety record or cross-tab lock could not be verified.'
+    default:
+      return null
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -54,8 +126,55 @@ function addressInput(address: Address): AddressInput {
 }
 
 export function CheckoutPage() {
-  const { token, logout } = useAuth()
+  const {
+    token,
+    userId,
+    logout,
+    isAuthenticated,
+    sessionGeneration,
+    sessionOwnershipId,
+    isSessionGenerationCurrent,
+  } = useAuth()
   const cart = useCart()
+  const subscribeCashOutcome = useCallback(
+    (listener: () => void) => subscribeCashOrderOutcome(userId, listener),
+    [userId],
+  )
+  const getCashOutcomeSnapshot = useCallback(
+    () => getCashOrderOutcome(userId),
+    [userId],
+  )
+  const cashOrderOutcome = useSyncExternalStore(
+    subscribeCashOutcome,
+    getCashOutcomeSnapshot,
+    getCashOutcomeSnapshot,
+  )
+  const [cashOutcomeLoad, setCashOutcomeLoad] = useState<{
+    userId: string | null
+    status: 'loading' | 'ready' | 'error'
+  }>({ userId: null, status: 'loading' })
+  const cashOutcomeReady = !userId ||
+    (cashOutcomeLoad.userId === userId && cashOutcomeLoad.status === 'ready')
+  useEffect(() => {
+    let active = true
+    if (!userId) {
+      return () => {
+        active = false
+      }
+    }
+    void loadCashOrderOutcome(userId).then((result) => {
+      if (active) {
+        setCashOutcomeLoad({
+          userId,
+          status: result.status === 'ready' ? 'ready' : 'error',
+        })
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [userId])
+  const cashOrderBlockReason = getCashOrderBlockReason(userId)
   const [addresses, setAddresses] = useState<Address[]>([])
   const [addressesToken, setAddressesToken] = useState<string | null>(null)
   const [addressesLoading, setAddressesLoading] = useState(true)
@@ -70,13 +189,14 @@ export function CheckoutPage() {
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash')
   const [cashVersion, setCashVersion] = useState<CashOrderVersion>('v1')
   const [orderPostalCode, setOrderPostalCode] = useState('')
-  const [orderPending, setOrderPending] = useState(false)
-  const [orderError, setOrderError] = useState<string | null>(null)
-  const [orderSuccess, setOrderSuccess] = useState(false)
-  const [cartRefreshWarning, setCartRefreshWarning] = useState<string | null>(null)
+  const [cashOrderState, setCashOrderState] = useState<CashOrderState>({
+    status: 'idle',
+  })
   const addressRequestIdRef = useRef(0)
   const addressControllerRef = useRef<AbortController | null>(null)
   const currentTokenRef = useRef(token)
+  const activeCheckoutSubmissionRef =
+    useRef<ActiveCheckoutSubmission | null>(null)
 
   useEffect(() => {
     currentTokenRef.current = token
@@ -235,66 +355,265 @@ export function CheckoutPage() {
 
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setOrderError(null)
-    setCartRefreshWarning(null)
-    setOrderSuccess(false)
+
+    const operationSession: CheckoutSessionIdentity = {
+      token,
+      generation: sessionGeneration,
+      ownershipId: sessionOwnershipId,
+    }
+    const isCurrentOperation = () =>
+      token === operationSession.token &&
+      isSessionGenerationCurrent(
+        operationSession.generation,
+        operationSession.ownershipId ?? undefined,
+      )
+
+    const activeSubmission = activeCheckoutSubmissionRef.current
+    if (
+      activeSubmission &&
+      activeSubmission.session.token === operationSession.token &&
+      isSessionGenerationCurrent(
+        activeSubmission.session.generation,
+        activeSubmission.session.ownershipId ?? undefined,
+      )
+    ) {
+      return
+    }
 
     if (paymentMethod === 'online') {
-      setOrderError(
-        'Online checkout is not available until the server payment-session response is verified.',
-      )
+      setCashOrderState({
+        status: 'failed',
+        session: operationSession,
+        message: 'Online checkout is unavailable until the server payment-session response is verified.',
+      })
       return
     }
-    if (!token) {
-      setOrderError('Sign in before placing an order.')
+
+    const readinessError = getCheckoutReadinessError({
+      isAuthenticated,
+      hasToken: Boolean(token?.trim()),
+      hasStableUserIdentity: Boolean(userId?.trim()),
+      isSessionCurrent: isCurrentOperation(),
+      cart,
+      selectedAddress,
+    })
+    if (readinessError) {
+      setCashOrderState({
+        status: 'failed',
+        session: operationSession,
+        message: readinessError,
+      })
       return
     }
-    if (!cart.cartId) {
-      setOrderError('The cart ID is unavailable; the order was not submitted.')
+
+    if (!token || !cart.cartId || !selectedAddress) {
+      setCashOrderState({
+        status: 'failed',
+        session: operationSession,
+        message: 'The cart, sign-in session, or shipping address changed before the order could be submitted.',
+      })
       return
     }
-    if (cart.items.length === 0) {
-      setOrderError('Add at least one item to your cart before checkout.')
-      return
-    }
-    if (!selectedAddress) {
-      setOrderError('Choose or add a shipping address before checkout.')
-      return
-    }
+
     const postalCode = orderPostalCode.trim() || selectedAddress.postalCode?.trim()
     if (cashVersion === 'v2' && !postalCode) {
-      setOrderError('Cash v2 requires a postal code.')
+      setCashOrderState({
+        status: 'failed',
+        session: operationSession,
+        message: 'Cash v2 requires a postal code.',
+      })
       return
     }
 
-    setOrderPending(true)
+    const snapshotKey = getCashCartSnapshotKey({
+      cartId: cart.cartId,
+      items: cart.items,
+    })
+    const requestToken = token
+    const requestCartId = cart.cartId
+    const requestAddress = selectedAddress
+
+    const attemptId = Symbol('checkout-submit')
+    activeCheckoutSubmissionRef.current = {
+      id: attemptId,
+      session: operationSession,
+    }
+    setCashOrderState({ status: 'submitting', session: operationSession })
+
+    const cashAttemptIdRef: { current: string | null } = { current: null }
+    let cashRequestStarted = false
+    let cashHttpSucceeded = false
     try {
-      await createCashOrder(
-        token,
-        cart.cartId,
-        {
-          ...addressInput(selectedAddress),
-          ...(postalCode ? { postalCode } : {}),
+      const reservation = await cart.reserveCheckout({
+        execute: async (signal) => {
+          if (signal.aborted || !isCurrentOperation() || !isAuthenticated) {
+            return Promise.reject(
+              new Error('The checkout belongs to an inactive authentication session.'),
+            )
+          }
+          const cashOutcomeReservation = await reserveCashOrder(
+            userId,
+            snapshotKey,
+          )
+          if (cashOutcomeReservation.status === 'blocked') {
+            throw new CashOrderSafetyError(cashOutcomeReservation.reason)
+          }
+          cashAttemptIdRef.current = cashOutcomeReservation.attemptId
+          if (
+            signal.aborted ||
+            !isCurrentOperation() ||
+            !isAuthenticated
+          ) {
+            throw new Error(
+              'The checkout belongs to an inactive authentication session.',
+            )
+          }
+          cashRequestStarted = true
+          const result = await createCashOrder(
+            requestToken,
+            requestCartId,
+            {
+              ...addressInput(requestAddress),
+              ...(postalCode ? { postalCode } : {}),
+            },
+            cashVersion,
+            signal,
+          )
+          cashHttpSucceeded = true
+          await markCashOrderSucceeded(
+            userId,
+            cashOutcomeReservation.attemptId,
+          )
+          return result
         },
-        cashVersion,
-      )
-      setOrderSuccess(true)
+      })
+
+      if (!isCurrentOperation()) {
+        return
+      }
+      if (reservation.status === 'stale') {
+        return
+      }
+      if (reservation.status === 'blocked') {
+        const messages = {
+          'session-inactive': 'Your sign-in session changed; the order was not submitted.',
+          'cart-not-ready': 'The cart is no longer ready. Refresh it before placing the order.',
+          'operation-in-progress': 'A cart update or another checkout is already in progress.',
+          'reconciliation-required': 'The cart needs reconciliation before placing the order.',
+        } as const
+        setCashOrderState({
+          status: 'failed',
+          session: operationSession,
+          message: messages[reservation.reason],
+        })
+        return
+      }
+
+      setCashOrderState({
+        status: 'succeeded',
+        session: operationSession,
+        cartRefreshFailed: false,
+      })
+      let cartRefreshFailed = false
       try {
         await cart.refresh()
       } catch {
-        setCartRefreshWarning(
-          'The server confirmed the order, but the cart could not be refreshed.',
-        )
+        cartRefreshFailed = true
+      }
+      if (cashAttemptIdRef.current) {
+        if (cartRefreshFailed) {
+          await markCashOrderCartRefreshFailed(
+            userId,
+            cashAttemptIdRef.current,
+          )
+        }
+      }
+      if (isCurrentOperation()) {
+        setCashOrderState({
+          status: 'succeeded',
+          session: operationSession,
+          cartRefreshFailed,
+        })
       }
     } catch (error: unknown) {
+      if (
+        cashAttemptIdRef.current &&
+        cashRequestStarted &&
+        !cashHttpSucceeded
+      ) {
+        await markCashOrderOutcomeUnknown(
+          userId,
+          cashAttemptIdRef.current,
+        )
+      }
+      if (!isCurrentOperation()) {
+        return
+      }
+      if (cashHttpSucceeded) {
+        setCashOrderState({
+          status: 'succeeded',
+          session: operationSession,
+          cartRefreshFailed: false,
+        })
+        return
+      }
+      if (error instanceof CashOrderSafetyError) {
+        setCashOrderState({
+          status: 'failed',
+          session: operationSession,
+          message: cashOrderBlockMessage(error.reason) ??
+            'Cash checkout is blocked by its persistent safety record.',
+        })
+        return
+      }
       if (error instanceof ApiError && error.status === 401) {
         logout()
+        return
       }
-      setOrderError(requestError(error))
+      if (cashRequestStarted) {
+        setCashOrderState({
+          status: 'unknown',
+          session: operationSession,
+          message: 'The Cash Order request result could not be confirmed. It will not be retried until the server verifies the result.',
+        })
+        return
+      }
+      setCashOrderState({
+        status: 'failed',
+        session: operationSession,
+        message: requestError(error),
+      })
     } finally {
-      setOrderPending(false)
+      if (activeCheckoutSubmissionRef.current?.id === attemptId) {
+        activeCheckoutSubmissionRef.current = null
+      }
     }
   }
+
+  const currentSessionIdentity: CheckoutSessionIdentity = {
+    token,
+    generation: sessionGeneration,
+    ownershipId: sessionOwnershipId,
+  }
+  const visibleCashOrderState =
+    cashOrderState.status !== 'idle' &&
+    sameCheckoutSession(cashOrderState.session, currentSessionIdentity)
+      ? cashOrderState
+      : { status: 'idle' as const }
+  const checkoutReadinessError = getCheckoutReadinessError({
+    isAuthenticated,
+    hasToken: Boolean(token?.trim()),
+    hasStableUserIdentity: Boolean(userId?.trim()),
+    isSessionCurrent:
+      isAuthenticated &&
+      Boolean(token) &&
+      isSessionGenerationCurrent(
+        sessionGeneration,
+        sessionOwnershipId ?? undefined,
+      ),
+    cart,
+    selectedAddress,
+  })
 
   const visibleAddresses = addressesToken === token ? addresses : []
   const visibleAddressesError = addressesToken === token ? addressesError : null
@@ -504,32 +823,84 @@ export function CheckoutPage() {
                 />
               </label>
             )}
-            {orderError && (
-              <p className="checkout-feedback checkout-feedback--error" role="alert">
-                {orderError}
+            {paymentMethod === 'cash' &&
+              checkoutReadinessError &&
+              visibleCashOrderState.status === 'idle' && (
+                <p className="checkout-feedback checkout-feedback--error" role="alert">
+                  {checkoutReadinessError}
+                </p>
+              )}
+            {paymentMethod === 'cash' && !cashOutcomeReady && (
+              <p
+                className="checkout-feedback checkout-feedback--notice"
+                role="status"
+              >
+                {cashOutcomeLoad.userId === userId &&
+                cashOutcomeLoad.status === 'error'
+                  ? cashOrderBlockMessage('registry-unavailable')
+                  : 'Checking the persistent Cash Order safety record before enabling checkout.'}
               </p>
             )}
-            {orderSuccess && (
-              <p className="checkout-feedback checkout-feedback--success" role="status">
-                The server confirmed the order.
-              </p>
-            )}
-            {cartRefreshWarning && (
+            {visibleCashOrderState.status === 'submitting' && (
               <p className="checkout-feedback checkout-feedback--notice" role="status">
-                {cartRefreshWarning}
+                Checkout is in progress. Do not submit the order again.
               </p>
             )}
+            {visibleCashOrderState.status === 'failed' && (
+              <p className="checkout-feedback checkout-feedback--error" role="alert">
+                {visibleCashOrderState.message}
+              </p>
+            )}
+            {paymentMethod === 'cash' && cashOrderBlockReason && (
+              <div className="checkout-feedback checkout-feedback--notice" role="alert">
+                <p>{cashOrderBlockMessage(cashOrderBlockReason)}</p>
+              </div>
+            )}
+            {visibleCashOrderState.status === 'unknown' &&
+              cashOrderOutcome?.status !== 'unknown' && (
+                <p className="checkout-feedback checkout-feedback--notice" role="alert">
+                  {visibleCashOrderState.message}
+                </p>
+              )}
+            {visibleCashOrderState.status === 'succeeded' && (
+              <>
+                <p className="checkout-feedback checkout-feedback--success" role="status">
+                  The Cash Order request received a successful HTTP response.
+                </p>
+                {visibleCashOrderState.cartRefreshFailed && (
+                  <p className="checkout-feedback checkout-feedback--notice" role="status">
+                    The order request succeeded, but the cart could not be refreshed. It was not resubmitted.
+                  </p>
+                )}
+              </>
+            )}
+            {visibleCashOrderState.status !== 'succeeded' &&
+              cashOrderOutcome?.status === 'succeeded' &&
+              (
+                <p className="checkout-feedback checkout-feedback--success" role="status">
+                  The previous Cash Order received a successful HTTP response. No order details were returned or inferred; another Cash Order remains blocked pending server verification.
+                </p>
+              )}
+            {cashOrderOutcome?.status === 'succeeded' &&
+              cashOrderOutcome.cartRefreshFailed && (
+                <p className="checkout-feedback checkout-feedback--notice" role="status">
+                  A previous Cash Order succeeded, but its cart refresh failed. It was not resubmitted.
+                </p>
+              )}
             <button
               className="button button--solid checkout-submit"
               type="submit"
               disabled={
-                orderPending ||
+                visibleCashOrderState.status === 'submitting' ||
                 addressPending ||
                 pendingDeleteId !== null ||
-                cart.items.length === 0
+                !cashOutcomeReady ||
+                cashOrderBlockReason !== null ||
+                paymentMethod === 'online' ||
+                (paymentMethod === 'cash' && checkoutReadinessError !== null)
               }
             >
-              {orderPending
+              {visibleCashOrderState.status === 'submitting'
                 ? 'Submitting order…'
                 : paymentMethod === 'online'
                   ? 'Online payment unavailable'

@@ -11,6 +11,21 @@ export type CartPendingOperation =
   | { kind: 'coupon' }
 
 export type CartReconciliationReason = 'uncertain-write' | 'stale-write'
+export type CheckoutBlockReason =
+  | 'session-inactive'
+  | 'cart-not-ready'
+  | 'operation-in-progress'
+  | 'reconciliation-required'
+
+export type CheckoutReservationResult<T> =
+  | { status: 'success'; value: T }
+  | { status: 'blocked'; reason: CheckoutBlockReason }
+  | { status: 'stale' }
+
+export type CheckoutReservationCallbacks<T> = {
+  execute: () => Promise<T>
+  isSessionCurrent: () => boolean
+}
 
 export type CartOperationResult =
   | { status: 'success'; synchronizationError?: unknown }
@@ -38,7 +53,7 @@ export type CartMutationCallbacks = {
 }
 
 type SharedTokenState = {
-  activeMutation: symbol | null
+  activeOperation: symbol | null
   requestVersion: number
   reconciliationEpoch: number
   reconciliationReason: CartReconciliationReason | null
@@ -52,7 +67,7 @@ function sharedState(token: string): SharedTokenState {
   let state = sharedStateByToken.get(token)
   if (!state) {
     state = {
-      activeMutation: null,
+      activeOperation: null,
       requestVersion: 0,
       reconciliationEpoch: 0,
       reconciliationReason: null,
@@ -66,7 +81,7 @@ function sharedState(token: string): SharedTokenState {
 
 function cleanupSharedState(token: string, state: SharedTokenState): void {
   if (
-    state.activeMutation === null &&
+    state.activeOperation === null &&
     state.reconciliationReason === null &&
     state.reconciliationReaders === 0 &&
     state.listeners.size === 0 &&
@@ -145,6 +160,45 @@ export class CartConcurrencyCoordinator {
     return sharedState(session.token).reconciliationReason
   }
 
+  async reserveCheckout<T>(
+    session: CartSession,
+    callbacks: CheckoutReservationCallbacks<T>,
+  ): Promise<CheckoutReservationResult<T>> {
+    const isCurrent = () =>
+      this.isCurrentSession(session) && callbacks.isSessionCurrent()
+    if (!isCurrent()) {
+      return { status: 'blocked', reason: 'session-inactive' }
+    }
+
+    const shared = sharedState(session.token)
+    if (shared.reconciliationReason !== null) {
+      return { status: 'blocked', reason: 'reconciliation-required' }
+    }
+    if (shared.activeOperation !== null) {
+      return { status: 'blocked', reason: 'operation-in-progress' }
+    }
+
+    const reservationId = Symbol('checkout-reservation')
+    shared.activeOperation = reservationId
+    notifySharedState(shared)
+
+    try {
+      if (!isCurrent()) {
+        return { status: 'stale' }
+      }
+      const value = await callbacks.execute()
+      return isCurrent()
+        ? { status: 'success', value }
+        : { status: 'stale' }
+    } finally {
+      if (shared.activeOperation === reservationId) {
+        shared.activeOperation = null
+        notifySharedState(shared)
+      }
+      cleanupSharedState(session.token, shared)
+    }
+  }
+
   beginReconciliation(session: CartSession): number {
     const state = sharedState(session.token)
     state.reconciliationReaders += 1
@@ -214,14 +268,15 @@ export class CartConcurrencyCoordinator {
     }
     const shared = sharedState(session.token)
     if (
-      shared.activeMutation !== null ||
+      shared.activeOperation !== null ||
       this.pendingByToken.has(session.token)
     ) {
       return { status: 'blocked', reason: 'operation-in-progress' }
     }
 
     const mutationId = Symbol('cart-mutation')
-    shared.activeMutation = mutationId
+    shared.activeOperation = mutationId
+    notifySharedState(shared)
     this.pendingByToken.set(session.token, {
       generation: session.generation,
       operation: callbacks.operation,
@@ -314,8 +369,9 @@ export class CartConcurrencyCoordinator {
       ) {
         this.pendingByToken.delete(session.token)
       }
-      if (shared.activeMutation === mutationId) {
-        shared.activeMutation = null
+      if (shared.activeOperation === mutationId) {
+        shared.activeOperation = null
+        notifySharedState(shared)
       }
       try {
         callbacks.onPendingChange(false)

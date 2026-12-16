@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, beforeEach, test } from 'node:test'
 import { useEffect, useState } from 'react'
 import { Window } from 'happy-dom'
+import type { CheckoutReadinessCart } from '../src/utils/checkout-readiness'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -18,11 +19,18 @@ function response(body: unknown, status = 200): Response {
   })
 }
 
-function productLine(productId: string, title: string) {
+function productLine(
+  productId: string,
+  title: string,
+  options: { count?: number; price?: number } = {},
+) {
+  const count = options.count ?? 1
+  const price = options.price ?? 12
   return {
     _id: `line-${productId}`,
-    count: 1,
-    price: 12,
+    count,
+    price,
+    subtotal: count * price,
     product: {
       _id: productId,
       id: productId,
@@ -38,29 +46,58 @@ function productLine(productId: string, title: string) {
   }
 }
 
-function cartResponse(productId?: string, title?: string) {
+function cartResponse(
+  productId?: string,
+  title?: string,
+  options: {
+    cartId?: string
+    count?: number
+    price?: number
+    products?: ReturnType<typeof productLine>[]
+  } = {},
+) {
   return {
     data: {
-      _id: 'mock-cart-id',
-      products: productId && title
-        ? [productLine(productId, title)]
-        : [],
+      _id: options.cartId ?? 'mock-cart-id',
+      products: options.products ?? (
+        productId && title
+          ? [productLine(productId, title, options)]
+          : []
+      ),
     },
   }
 }
 
+function addressesResponse() {
+  return {
+    data: [
+      {
+        _id: 'mock-address-id',
+        name: 'Home',
+        details: 'Mock delivery address',
+        phone: '01000000000',
+        city: 'Cairo',
+      },
+    ],
+  }
+}
+
 const browser = new Window({ url: 'http://localhost:3000' })
-let authLockQueue = Promise.resolve()
+const lockQueues = new Map<string, Promise<unknown>>()
+const lockRequests: Array<{ name: string; mode: LockMode }> = []
 const authLocks = {
   request<T>(
     name: string,
-    _options: LockOptions,
+    options: LockOptions,
     callback: LockGrantedCallback<T>,
   ): Promise<T> {
-    const operation = authLockQueue.then(() =>
-      callback({ name, mode: 'exclusive' } as Lock),
+    const mode = options.mode ?? 'exclusive'
+    lockRequests.push({ name, mode })
+    const previous = lockQueues.get(name) ?? Promise.resolve()
+    const operation = previous.then(() =>
+      callback({ name, mode } as Lock),
     )
-    authLockQueue = operation.then(() => undefined, () => undefined)
+    lockQueues.set(name, operation.then(() => undefined, () => undefined))
     return operation
   },
 }
@@ -71,6 +108,10 @@ Object.defineProperty(browser.navigator, 'locks', {
 Object.defineProperty(globalThis, 'window', {
   configurable: true,
   value: browser,
+})
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: browser.navigator,
 })
 Object.defineProperty(globalThis, 'self', {
   configurable: true,
@@ -107,8 +148,14 @@ const { createRoot } = await import('react-dom/client')
 const { AuthProvider } = await import('../src/context/AuthContext.tsx')
 const { CartProvider } = await import('../src/context/CartContext.tsx')
 const { CartPage } = await import('../src/legacy-pages/CartPage.tsx')
+const { CheckoutPage } = await import('../src/legacy-pages/CheckoutPage.tsx')
+const { getCheckoutReadinessError } =
+  await import('../src/utils/checkout-readiness.ts')
 const { useAuth } = await import('../src/context/useAuth.ts')
 const { useCart } = await import('../src/context/useCart.ts')
+const { parseCartResponse } = await import('../src/services/cart-response.ts')
+const { createCashOrderOutcomeRegistry } =
+  await import('../src/utils/cash-order-outcomes.ts')
 const {
   authSessionStorage,
   AUTH_OPERATION_REVISION_KEY,
@@ -118,6 +165,7 @@ const {
 type TestHarnessProps = {
   captureLogout?: (logout: () => void) => void
   includeCartPage?: boolean
+  includeCheckoutPage?: boolean
   requestTimeoutMs?: number
   strictMode?: boolean
 }
@@ -125,10 +173,12 @@ type TestHarnessProps = {
 function TestHarness({
   captureLogout,
   includeCartPage = false,
+  includeCheckoutPage = false,
 }: TestHarnessProps) {
   const auth = useAuth()
   const cart = useCart()
   const [operationResult, setOperationResult] = useState('')
+  const [showCheckout, setShowCheckout] = useState(true)
 
   useEffect(() => {
     captureLogout?.(auth.logout)
@@ -145,6 +195,7 @@ function TestHarness({
       <output data-auth-status>{auth.status}</output>
       <output data-auth-generation>{auth.sessionGeneration}</output>
       <output data-auth-user>{auth.user?.name ?? ''}</output>
+      <output data-auth-user-id>{auth.userId ?? ''}</output>
       <output data-cart-pending>{String(cart.mutationPending)}</output>
       <output data-cart-reconciliation>{String(cart.reconciliationRequired)}</output>
       <output data-cart-item>{cart.items[0]?.product.title ?? 'none'}</output>
@@ -167,6 +218,40 @@ function TestHarness({
         Refresh mock cart
       </button>
       {includeCartPage && <CartPage />}
+      {includeCheckoutPage && (
+        <>
+          <button
+            data-toggle-checkout
+            onClick={() => setShowCheckout((visible) => !visible)}
+          >
+            Toggle checkout
+          </button>
+          {showCheckout && <CheckoutPage />}
+        </>
+      )}
+    </>
+  )
+}
+
+function ProviderRemountHarness({
+  requestTimeoutMs,
+}: {
+  requestTimeoutMs?: number
+}) {
+  const [providerMounted, setProviderMounted] = useState(true)
+  return (
+    <>
+      <button
+        data-toggle-cart-provider
+        onClick={() => setProviderMounted((mounted) => !mounted)}
+      >
+        Toggle CartProvider
+      </button>
+      {providerMounted && (
+        <CartProvider requestTimeoutMs={requestTimeoutMs}>
+          <CheckoutPage />
+        </CartProvider>
+      )}
     </>
   )
 }
@@ -183,6 +268,15 @@ async function click(container: HTMLElement, selector: string) {
   await React.act(async () => {
     element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+async function submitCheckout(container: HTMLElement) {
+  const form = container.querySelector('.checkout-order-form')
+  assert.ok(form, 'Missing checkout order form')
+  await React.act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle(0)
   })
 }
 
@@ -208,6 +302,7 @@ async function mountApp(props: TestHarnessProps = {}) {
         <TestHarness
           captureLogout={props.captureLogout}
           includeCartPage={props.includeCartPage}
+          includeCheckoutPage={props.includeCheckoutPage}
         />
       </CartProvider>
     </AuthProvider>
@@ -220,6 +315,59 @@ async function mountApp(props: TestHarnessProps = {}) {
         : providers,
     )
     await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  return {
+    container,
+    unmount: async () => {
+      await React.act(async () => root.unmount())
+      container.remove()
+    },
+  }
+}
+
+async function mountProviderRemountApp(requestTimeoutMs?: number) {
+  const container = document.createElement('main')
+  document.body.append(container)
+  const root = createRoot(container)
+  await React.act(async () => {
+    root.render(
+      <AuthProvider>
+        <ProviderRemountHarness requestTimeoutMs={requestTimeoutMs} />
+      </AuthProvider>,
+    )
+    await settle(0)
+  })
+  return {
+    container,
+    unmount: async () => {
+      await React.act(async () => root.unmount())
+      container.remove()
+    },
+  }
+}
+
+async function mountTwoCheckoutProviders() {
+  const container = document.createElement('main')
+  document.body.append(container)
+  const root = createRoot(container)
+
+  await React.act(async () => {
+    root.render(
+      <AuthProvider>
+        <div>
+          <CartProvider>
+            <CheckoutPage />
+          </CartProvider>
+        </div>
+        <div>
+          <CartProvider>
+            <CheckoutPage />
+          </CartProvider>
+        </div>
+      </AuthProvider>,
+    )
+    await settle(0)
   })
 
   return {
@@ -252,6 +400,13 @@ function storedToken(storage: Storage): string | null {
   return (JSON.parse(raw) as { token: string | null }).token
 }
 
+function storedCashMarker(userId: string): { status: string } | null {
+  const raw = browser.localStorage.getItem(
+    `freshcart.cash-order-outcome.v1:${encodeURIComponent(userId)}`,
+  )
+  return raw ? JSON.parse(raw) as { status: string } : null
+}
+
 async function withMockFetch(
   mockFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
   run: () => Promise<void>,
@@ -265,10 +420,15 @@ async function withMockFetch(
   }
 }
 
-function signInResponse(count: number) {
+function signInResponse(
+  count: number,
+  userId = `mock-user-${count}`,
+  token = 'same-mock-token',
+) {
   return response({
-    token: 'same-mock-token',
+    token,
     user: {
+      _id: userId,
       name: `Mock User ${count}`,
       email: 'mock@example.test',
       role: 'user',
@@ -280,6 +440,8 @@ beforeEach(() => {
   browser.localStorage.clear()
   browser.sessionStorage.clear()
   browser.document.body.replaceChildren()
+  lockQueues.clear()
+  lockRequests.length = 0
 })
 
 after(() => {
@@ -1607,6 +1769,1360 @@ test('timed-out write is not replayed and blocks writes until GET reconciliation
       assert.equal(cartGetCount, 3)
     } finally {
       timedOutPost.resolve(response({ message: 'Late write response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('checkout readiness guard rejects every incomplete or unsafe cart state', () => {
+  const items = parseCartResponse(
+    cartResponse('checkout-readiness-product', 'Checkout readiness item'),
+  ).items
+  const baseCart: CheckoutReadinessCart = {
+    loading: false,
+    error: null,
+    syncError: null,
+    cartId: 'mock-cart-id',
+    items,
+    mutationPending: false,
+    reconciliationRequired: false,
+  }
+  const selectedAddress = {
+    _id: 'mock-address-id',
+    name: 'Home',
+    details: 'Mock delivery address',
+    phone: '01000000000',
+    city: 'Cairo',
+  }
+  const getError = (
+    cartOverrides: Partial<CheckoutReadinessCart> = {},
+    overrides: {
+      isAuthenticated?: boolean
+      hasToken?: boolean
+      hasStableUserIdentity?: boolean
+      isSessionCurrent?: boolean
+      address?: typeof selectedAddress | null
+    } = {},
+  ) =>
+    getCheckoutReadinessError({
+      isAuthenticated: overrides.isAuthenticated ?? true,
+      hasToken: overrides.hasToken ?? true,
+      hasStableUserIdentity: overrides.hasStableUserIdentity ?? true,
+      isSessionCurrent: overrides.isSessionCurrent ?? true,
+      cart: { ...baseCart, ...cartOverrides },
+      selectedAddress: overrides.address === undefined
+        ? selectedAddress
+        : overrides.address,
+    })
+
+  assert.equal(getError(), null)
+  assert.match(getError({ loading: true }) ?? '', /still loading/)
+  assert.match(getError({ error: 'unavailable' }) ?? '', /could not be loaded/)
+  assert.match(
+    getError({ syncError: 'Cart synchronization failed' }) ?? '',
+    /could not be synchronized/i,
+  )
+  assert.match(getError({ mutationPending: true }) ?? '', /cart update/)
+  assert.match(getError({ reconciliationRequired: true }) ?? '', /reconciliation/)
+  assert.match(getError({ items: [] }) ?? '', /valid items/)
+  assert.match(
+    getError({
+      items: items.map((item) => ({ ...item, price: Number.NaN })),
+    }) ?? '',
+    /valid items/,
+  )
+  assert.match(getError({ cartId: null }) ?? '', /cart ID/)
+  assert.match(getError({}, { address: null }) ?? '', /shipping address/)
+  assert.match(getError({}, { hasToken: false }) ?? '', /sign-in session/)
+  assert.match(
+    getError({}, { hasStableUserIdentity: false }) ?? '',
+    /verified account ID is unavailable/i,
+  )
+  assert.match(getError({}, { isAuthenticated: false }) ?? '', /sign-in session/)
+  assert.match(getError({}, { isSessionCurrent: false }) ?? '', /sign-in session/)
+})
+
+test('CheckoutPage blocks submission from its handler when Cart has an error', async () => {
+  let orderPostCount = 0
+  await writeStoredToken('checkout-readiness-error-token')
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-readiness-user',
+          name: 'Checkout Readiness User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response({ message: 'Cart unavailable' }, 503)
+    }
+    if (url.pathname.startsWith('/api/v1/orders/') && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Unexpected order' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-order-form') !== null &&
+          app.container.querySelector('[data-cart-error]')?.textContent !== '',
+        'Checkout form with a failed cart load',
+      )
+
+      await submitCheckout(app.container)
+      assert.match(
+        app.container.querySelector(
+          '.checkout-order-form .checkout-feedback--error',
+        )?.textContent ?? '',
+        /cart could not be loaded/i,
+      )
+      assert.equal(orderPostCount, 0)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('Checkout fails closed when the verified AuthUser has no stable ID', async () => {
+  let orderPostCount = 0
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/signin') {
+      return response({
+        token: 'cash-missing-user-id-token',
+        user: {
+          name: 'No ID User',
+          email: 'no-id@example.test',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response(cartResponse('cash-missing-id-product', 'No ID item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Unexpected order' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () =>
+          app.container.querySelector('[data-auth-status]')?.textContent ===
+            'authenticated' &&
+          app.container.querySelector('.checkout-order-form') !== null,
+        'authenticated user with no stable ID',
+      )
+      assert.equal(
+        app.container.querySelector('[data-auth-user-id]')?.textContent,
+        '',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 0)
+      assert.match(
+        app.container.textContent ?? '',
+        /verified account ID is unavailable/i,
+      )
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('a pending Cart mutation prevents the integrated Checkout handler from posting', async () => {
+  const pendingCartMutation = deferred<Response>()
+  const cartMutationStarted = deferred<void>()
+  let orderPostCount = 0
+  let cartMutationPostCount = 0
+  let cartGetCount = 0
+  await writeStoredToken('checkout-cart-mutation-first-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-cart-mutation-first-user',
+          name: 'Cart Mutation User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-mutation-product', 'Mutation item'))
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'POST') {
+      cartMutationPostCount += 1
+      cartMutationStarted.resolve()
+      return pendingCartMutation.promise
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Unexpected order' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-order-form') !== null &&
+          app.container.querySelector('[data-cart-item]')?.textContent ===
+            'Mutation item',
+        'Checkout and Cart ready',
+      )
+      await click(app.container, '[data-add]')
+      await cartMutationStarted.promise
+      await submitCheckout(app.container)
+      assert.equal(cartMutationPostCount, 1)
+      assert.equal(orderPostCount, 0)
+      assert.match(app.container.textContent ?? '', /cart update is still in progress/i)
+
+      pendingCartMutation.resolve(response({ message: 'Added' }))
+      await waitFor(
+        () => cartGetCount === 2,
+        'Cart mutation reconciliation',
+      )
+      assert.equal(orderPostCount, 0)
+    } finally {
+      pendingCartMutation.resolve(response({ message: 'Late mutation response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('a pending Checkout reservation prevents the integrated Cart mutation', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let orderPostCount = 0
+  let cartMutationPostCount = 0
+  await writeStoredToken('checkout-cart-mutation-second-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-cart-mutation-second-user',
+          name: 'Checkout Reservation User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response(cartResponse('checkout-reservation-product', 'Reservation item'))
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'POST') {
+      cartMutationPostCount += 1
+      return response({ message: 'Unexpected Cart mutation' })
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      orderStarted.resolve()
+      return pendingOrder.promise
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before Cash POST',
+      )
+      await submitCheckout(app.container)
+      await orderStarted.promise
+      await click(app.container, '[data-add]')
+      await waitFor(
+        () => app.container.querySelector('[data-operation-result]')?.textContent ===
+          'blocked',
+        'Cart mutation blocked by Checkout reservation',
+      )
+      assert.equal(orderPostCount, 1)
+      assert.equal(cartMutationPostCount, 0)
+
+      pendingOrder.resolve(response({ message: 'Order accepted' }))
+      await waitFor(
+        () => app.container.querySelector('.checkout-feedback--success') !== null,
+        'Cash HTTP success',
+      )
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late order response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('Online payment is rejected by the handler without creating a Checkout Session', async () => {
+  let orderPostCount = 0
+  let checkoutSessionPostCount = 0
+  await writeStoredToken('checkout-online-disabled-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-online-disabled-user',
+          name: 'Online Disabled User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response(cartResponse('checkout-online-product', 'Online item'))
+    }
+    if (
+      url.pathname.startsWith('/api/v1/orders/checkout-session/') &&
+      method === 'POST'
+    ) {
+      checkoutSessionPostCount += 1
+      return response({ message: 'Unexpected Checkout Session' })
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Unexpected Cash order' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before Online selection',
+      )
+      await click(app.container, 'input[value="online"]')
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 0)
+      assert.equal(checkoutSessionPostCount, 0)
+      assert.match(
+        app.container.textContent ?? '',
+        /Online checkout is unavailable/i,
+      )
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('same-cycle submits and separate Checkout providers cannot duplicate an order', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let orderPostCount = 0
+  let cartGetCount = 0
+  let addressGetCount = 0
+
+  await writeStoredToken('checkout-shared-reservation-token')
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-shared-user',
+          name: 'Checkout Shared User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      addressGetCount += 1
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-shared-product', 'Shared item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      orderStarted.resolve()
+      return pendingOrder.promise
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountTwoCheckoutProviders()
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelectorAll('.checkout-order-form').length === 2 &&
+          cartGetCount === 2 &&
+          addressGetCount === 2,
+        'both Checkout providers ready',
+      )
+      const forms = app.container.querySelectorAll('.checkout-order-form')
+      await React.act(async () => {
+        forms[0].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        forms[0].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        await orderStarted.promise
+        forms[1].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        await settle(0)
+      })
+
+      assert.equal(orderPostCount, 1)
+      assert.match(
+        app.container.textContent ?? '',
+        /A cart update or another checkout is already in progress/i,
+      )
+
+      await React.act(async () => {
+        pendingOrder.resolve(response({ message: 'Cash order accepted' }))
+        await settle(0)
+      })
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-feedback--success') !== null,
+        'successful response for the single order request',
+      )
+      assert.equal(orderPostCount, 1)
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late checkout response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('a React CartProvider remount cannot release an in-flight Cash reservation', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let orderPostCount = 0
+  let cartGetCount = 0
+  await writeStoredToken('checkout-provider-remount-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-provider-remount-user',
+          name: 'Provider Remount User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-provider-remount-product', 'Remount item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      orderStarted.resolve()
+      return pendingOrder.promise
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountProviderRemountApp()
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before Provider unmount',
+      )
+      await submitCheckout(app.container)
+      await orderStarted.promise
+      await click(app.container, '[data-toggle-cart-provider]')
+      await click(app.container, '[data-toggle-cart-provider]')
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-order-form') !== null &&
+          cartGetCount >= 2,
+        'CartProvider and Checkout remounted',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+      assert.match(
+        app.container.textContent ?? '',
+        /previous Cash Order attempt is still pending/i,
+      )
+
+      pendingOrder.resolve(response({ message: 'Order accepted' }))
+      await waitFor(
+        () => app.container.textContent?.includes(
+          'received a successful HTTP response',
+        ) === true,
+        'HTTP success retained across Provider remount',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late order response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('a persisted Cash marker from another runtime blocks Checkout before POST', async () => {
+  const userId = 'cash-reload-persistent-user'
+  const seeder = createCashOrderOutcomeRegistry()
+  const seeded = await seeder.reserveCashOrder(userId, 'diagnostic-snapshot')
+  assert.equal(seeded.status, 'reserved')
+  let orderPostCount = 0
+  await writeStoredToken('cash-reload-persistent-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: { id: userId, name: 'Persistent User', role: 'user' },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response(cartResponse('cash-reload-product', 'Reload item'))
+    }
+    if (url.pathname.startsWith('/api/v1/orders/') && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Unexpected duplicate order' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-order-form') !== null &&
+          app.container.textContent?.includes(
+            'previous Cash Order attempt is still pending',
+          ) === true,
+        'persisted Cash marker loaded by new runtime',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 0)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('Cash storage and Web Lock failures prevent Checkout POSTs', async () => {
+  const failureModes = [
+    'localStorage getter',
+    'localStorage write',
+    'Web Locks unavailable',
+    'Web Lock rejected',
+  ] as const
+
+  for (const [index, failureMode] of failureModes.entries()) {
+    const userId = `cash-lock-failure-user-${index}`
+    let orderPostCount = 0
+    await writeStoredToken(`cash-lock-failure-token-${index}`)
+
+    await withMockFetch(async (input, init) => {
+      const url = new URL(input.toString())
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/v1/auth/verifyToken') {
+        return response({
+          decoded: { id: userId, name: 'Lock Failure User', role: 'user' },
+        })
+      }
+      if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+        return response(addressesResponse())
+      }
+      if (url.pathname === '/api/v2/cart' && method === 'GET') {
+        return response(cartResponse(`failure-product-${index}`, 'Failure item'))
+      }
+      if (url.pathname.startsWith('/api/v1/orders/') && method === 'POST') {
+        orderPostCount += 1
+        return response({ message: 'Unexpected order POST' })
+      }
+      throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+    }, async () => {
+      const app = await mountApp({ includeCheckoutPage: true })
+      const storageDescriptor =
+        Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+      const lockDescriptor =
+        Object.getOwnPropertyDescriptor(browser.navigator, 'locks')
+      try {
+        await waitFor(
+          () =>
+            app.container.querySelector('.checkout-order-form') !== null &&
+            app.container.querySelector('[data-auth-status]')?.textContent ===
+              'authenticated' &&
+            app.container.textContent?.includes(
+              'Checking the persistent Cash Order safety record',
+            ) === false,
+          `${failureMode}: Checkout ready`,
+        )
+        await settle(0)
+
+        if (failureMode === 'localStorage getter') {
+          Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            get() {
+              throw new Error('Mock localStorage getter failure')
+            },
+          })
+        } else if (failureMode === 'localStorage write') {
+          Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+              getItem: (key: string) => browser.localStorage.getItem(key),
+              setItem: () => {
+                throw new Error('Mock localStorage write failure')
+              },
+            },
+          })
+        } else if (failureMode === 'Web Locks unavailable') {
+          Object.defineProperty(browser.navigator, 'locks', {
+            configurable: true,
+            value: undefined,
+          })
+        } else {
+          Object.defineProperty(browser.navigator, 'locks', {
+            configurable: true,
+            value: {
+              request: () => Promise.reject(new Error('Mock lock rejection')),
+            },
+          })
+        }
+
+        await submitCheckout(app.container)
+        assert.equal(orderPostCount, 0, failureMode)
+        assert.match(
+          app.container.textContent ?? '',
+          /persistent safety record or cross-tab lock could not be verified/i,
+        )
+      } finally {
+        if (storageDescriptor) {
+          Object.defineProperty(globalThis, 'localStorage', storageDescriptor)
+        }
+        if (lockDescriptor) {
+          Object.defineProperty(browser.navigator, 'locks', lockDescriptor)
+        }
+        await app.unmount()
+      }
+    })
+  }
+})
+
+test('Cash success remains separate from Cart refresh failure and is never resubmitted', async () => {
+  let orderPostCount = 0
+  let cartGetCount = 0
+  await writeStoredToken('checkout-refresh-warning-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-refresh-user',
+          name: 'Checkout Refresh User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      if (cartGetCount > 1) {
+        throw new Error('Mock cart refresh failure')
+      }
+      return response(cartResponse('checkout-refresh-product', 'Refresh item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      assert.equal(storedCashMarker('checkout-refresh-user')?.status, 'pending')
+      return response({ message: 'Order accepted' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before order',
+      )
+      await submitCheckout(app.container)
+      await waitFor(
+        () =>
+          app.container.textContent?.includes(
+            'The order request succeeded, but the cart could not be refreshed.',
+          ) === true,
+        'order success and separate Cart refresh warning',
+      )
+      assert.equal(orderPostCount, 1)
+      assert.equal(cartGetCount, 2)
+      assert.equal(storedCashMarker('checkout-refresh-user')?.status, 'succeeded')
+
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+      assert.match(
+        app.container.textContent ?? '',
+        /previous Cash Order received a successful HTTP response/i,
+      )
+
+      await click(app.container, '[data-toggle-checkout]')
+      await click(app.container, '[data-toggle-checkout]')
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout remounted after successful Cash Order',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('a successful Cash POST followed by an unchanged Cart GET remains blocked', async () => {
+  let orderPostCount = 0
+  let cartGetCount = 0
+  await writeStoredToken('checkout-success-unchanged-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-success-unchanged-user',
+          name: 'Checkout Unchanged User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-unchanged-product', 'Unchanged item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      return response({ message: 'Order accepted' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before successful order',
+      )
+      await submitCheckout(app.container)
+      await waitFor(() => cartGetCount === 2, 'unchanged post-order Cart GET')
+      await click(app.container, '[data-refresh]')
+      await waitFor(() => cartGetCount === 3, 'second unchanged Cart GET')
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+      assert.match(
+        app.container.textContent ?? '',
+        /previous Cash Order received a successful HTTP response/i,
+      )
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('partial and complete Cart changes never allow a second Cash POST', async () => {
+  const scenarios = [
+    {
+      name: 'product change',
+      cart: cartResponse('checkout-after-product', 'Changed product'),
+    },
+    {
+      name: 'quantity change',
+      cart: cartResponse('checkout-before-product', 'Before order', {
+        count: 2,
+      }),
+    },
+    {
+      name: 'price change',
+      cart: cartResponse('checkout-before-product', 'Before order', {
+        price: 24,
+      }),
+    },
+    {
+      name: 'added product while old product remains',
+      cart: cartResponse(undefined, undefined, {
+        products: [
+          productLine('checkout-before-product', 'Before order'),
+          productLine('checkout-added-product', 'Added product'),
+        ],
+      }),
+    },
+    {
+      name: 'cart ID change',
+      cart: cartResponse('checkout-before-product', 'Before order', {
+        cartId: 'different-mock-cart-id',
+      }),
+    },
+    {
+      name: 'complete Cart replacement',
+      cart: cartResponse('checkout-after-product', 'Changed cart', {
+        cartId: 'different-mock-cart-id',
+      }),
+    },
+  ]
+
+  for (const [index, scenario] of scenarios.entries()) {
+    let orderPostCount = 0
+    let cartGetCount = 0
+    const userId = `checkout-snapshot-user-${index}`
+    await writeStoredToken(`checkout-snapshot-token-${index}`)
+
+    await withMockFetch(async (input, init) => {
+      const url = new URL(input.toString())
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/v1/auth/verifyToken') {
+        return response({
+          decoded: { id: userId, name: 'Snapshot User', role: 'user' },
+        })
+      }
+      if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+        return response(addressesResponse())
+      }
+      if (url.pathname === '/api/v2/cart' && method === 'GET') {
+        cartGetCount += 1
+        return cartGetCount === 1
+          ? response(cartResponse('checkout-before-product', 'Before order'))
+          : response(scenario.cart)
+      }
+      if (url.pathname.startsWith('/api/v1/orders/') && method === 'POST') {
+        orderPostCount += 1
+        return response({ message: 'Order accepted' })
+      }
+      throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+    }, async () => {
+      const app = await mountApp({ includeCheckoutPage: true })
+      try {
+        await waitFor(
+          () =>
+            app.container.querySelector('.checkout-order-form') !== null &&
+            app.container.textContent?.includes(
+              'Checking the persistent Cash Order safety record',
+            ) === false,
+          `${scenario.name}: initial Checkout ready`,
+        )
+        await submitCheckout(app.container)
+        await waitFor(
+          () => cartGetCount >= 2,
+          `${scenario.name}: post-order Cart GET`,
+        )
+        await submitCheckout(app.container)
+        assert.equal(orderPostCount, 1, scenario.name)
+      } finally {
+        await app.unmount()
+      }
+    })
+  }
+})
+
+test('Cash timeout stays unknown across Cart GET, Checkout remount, and Provider remount', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let orderSignal: AbortSignal | undefined
+  let orderPostCount = 0
+  let cartGetCount = 0
+
+  await writeStoredToken('checkout-unknown-remount-token')
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-unknown-user',
+          name: 'Checkout Unknown User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-unknown-product', 'Unknown item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      orderSignal = init?.signal ?? undefined
+      orderStarted.resolve()
+      return pendingOrder.promise
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    let firstApp: Awaited<ReturnType<typeof mountApp>> | undefined
+    let remountedApp: Awaited<ReturnType<typeof mountApp>> | undefined
+    try {
+      firstApp = await mountApp({
+        includeCheckoutPage: true,
+        requestTimeoutMs: 25,
+      })
+      await waitFor(
+        () => firstApp?.container.querySelector('.checkout-order-form') !== null,
+        'initial Checkout ready',
+      )
+      await submitCheckout(firstApp.container)
+      await orderStarted.promise
+      await waitFor(
+        () => firstApp?.container.textContent?.includes(
+          'unknown outcome',
+        ) === true,
+        'Cash outcome becomes unknown after timeout',
+      )
+      assert.equal(orderSignal?.aborted, true)
+      assert.equal(orderPostCount, 1)
+
+      await click(firstApp.container, '[data-refresh]')
+      await waitFor(() => cartGetCount === 2, 'successful Cart GET')
+      assert.ok(
+        firstApp.container.textContent?.includes('unknown outcome'),
+      )
+      assert.equal(orderPostCount, 1)
+
+      await click(firstApp.container, '[data-toggle-checkout]')
+      await click(firstApp.container, '[data-toggle-checkout]')
+      assert.ok(
+        firstApp.container.textContent?.includes(
+          'A previous Cash Order has an unknown outcome.',
+        ),
+      )
+      await firstApp.unmount()
+      firstApp = undefined
+
+      remountedApp = await mountApp({
+        includeCheckoutPage: true,
+        requestTimeoutMs: 25,
+      })
+      await waitFor(
+        () =>
+          remountedApp?.container.querySelector('.checkout-order-form') !== null &&
+          cartGetCount >= 3,
+        'Checkout and CartProvider remounted',
+      )
+      assert.ok(
+        remountedApp.container.textContent?.includes(
+          'A previous Cash Order has an unknown outcome.',
+        ),
+      )
+      await submitCheckout(remountedApp.container)
+      assert.equal(orderPostCount, 1)
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late order response' }))
+      if (remountedApp) {
+        await remountedApp.unmount()
+      }
+      if (firstApp) {
+        await firstApp.unmount()
+      }
+    }
+  })
+})
+
+test('Cash transport failure becomes unknown and prevents a second POST', async () => {
+  let orderPostCount = 0
+  await writeStoredToken('checkout-transport-unknown-token')
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-transport-user',
+          name: 'Checkout Transport User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      return response(cartResponse('checkout-transport-product', 'Transport item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      throw new TypeError('Mock transport failure')
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready before transport failure',
+      )
+      await submitCheckout(app.container)
+      await waitFor(
+        () => app.container.textContent?.includes(
+          'unknown outcome',
+        ) === true,
+        'transport failure is represented as unknown',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('HTTP errors without a verified no-order contract remain unknown', async () => {
+  for (const status of [400, 500]) {
+    let orderPostCount = 0
+    const userId = `cash-http-unknown-user-${status}`
+    await writeStoredToken(`cash-http-unknown-token-${status}`)
+    await withMockFetch(async (input, init) => {
+      const url = new URL(input.toString())
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/v1/auth/verifyToken') {
+        return response({
+          decoded: { id: userId, name: 'HTTP Unknown User', role: 'user' },
+        })
+      }
+      if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+        return response(addressesResponse())
+      }
+      if (url.pathname === '/api/v2/cart' && method === 'GET') {
+        return response(cartResponse(`http-unknown-${status}`, 'HTTP item'))
+      }
+      if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+        orderPostCount += 1
+        return response({ message: 'Unspecified Cash error' }, status)
+      }
+      throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+    }, async () => {
+      const app = await mountApp({ includeCheckoutPage: true })
+      try {
+        await waitFor(
+          () => app.container.querySelector('.checkout-order-form') !== null,
+          `HTTP ${status}: Checkout ready`,
+        )
+        await submitCheckout(app.container)
+        await waitFor(
+          () => app.container.textContent?.includes('unknown outcome') === true,
+          `HTTP ${status}: unknown result`,
+        )
+        await submitCheckout(app.container)
+        assert.equal(orderPostCount, 1, `HTTP ${status}`)
+      } finally {
+        await app.unmount()
+      }
+    })
+  }
+})
+
+test('Cash unknown survives logout, same-user Token rotation, Cart GET, and stale 401', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let signInCount = 0
+  let orderPostCount = 0
+  let cartGetCount = 0
+  let firstOrderSignal: AbortSignal | undefined
+  const stableUserId = 'cash-rotation-stable-user'
+  await writeStoredToken('cash-rotation-initial-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: stableUserId,
+          name: 'Cash Rotation User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/auth/signin') {
+      signInCount += 1
+      return signInResponse(
+        signInCount,
+        stableUserId,
+        `cash-rotation-token-${signInCount}`,
+      )
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('cash-rotation-product', 'Rotation item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      firstOrderSignal = init?.signal ?? undefined
+      orderStarted.resolve()
+      return pendingOrder.promise
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    let app: Awaited<ReturnType<typeof mountApp>> | undefined
+    try {
+      app = await mountApp({
+        includeCheckoutPage: true,
+        requestTimeoutMs: 25,
+      })
+      await waitFor(
+        () => app?.container.querySelector('.checkout-order-form') !== null,
+        'Checkout ready for first session',
+      )
+      await submitCheckout(app.container)
+      await orderStarted.promise
+      await waitFor(
+        () => app?.container.textContent?.includes(
+          'unknown outcome',
+        ) === true,
+        'Cash outcome becomes unknown',
+      )
+      assert.equal(firstOrderSignal?.aborted, true)
+      assert.equal(orderPostCount, 1)
+
+      await click(app.container, '[data-logout]')
+      await waitFor(
+        () =>
+          app?.container.querySelector('[data-auth-status]')?.textContent ===
+            'unauthenticated',
+        'logout after unknown Cash outcome',
+      )
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () =>
+          app?.container.querySelector('[data-auth-user-id]')?.textContent ===
+            stableUserId &&
+          app?.container.querySelector('[data-auth-status]')?.textContent ===
+            'authenticated' &&
+          cartGetCount >= 2,
+        'same stable user authenticated with a rotated Token',
+      )
+
+      await click(app.container, '[data-toggle-checkout]')
+      await click(app.container, '[data-toggle-checkout]')
+      await waitFor(
+        () => app?.container.querySelector('.checkout-order-form') !== null,
+        'Checkout remounted under the rotated Token',
+      )
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+
+      await React.act(async () => {
+        pendingOrder.resolve(response({ message: 'Late unauthorized' }, 401))
+        await settle(0)
+      })
+      assert.equal(
+        app.container.querySelector('[data-auth-status]')?.textContent,
+        'authenticated',
+      )
+      assert.match(app.container.textContent ?? '', /unknown outcome/i)
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late unauthorized' }, 401))
+      if (app) {
+        await app.unmount()
+      }
+    }
+  })
+})
+
+test('Cash unknown for one stable user does not block a different user', async () => {
+  const firstOrderStarted = deferred<void>()
+  let signInCount = 0
+  let orderPostCount = 0
+  let cartGetCount = 0
+  const firstPendingOrder = deferred<Response>()
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/signin') {
+      signInCount += 1
+      return signInResponse(
+        signInCount,
+        `cash-isolation-user-${signInCount}`,
+        `cash-isolation-token-${signInCount}`,
+      )
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('cash-isolation-product', 'Isolation item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      if (orderPostCount === 1) {
+        firstOrderStarted.resolve()
+        return firstPendingOrder.promise
+      }
+      return response({ message: 'Second user order accepted' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true, requestTimeoutMs: 25 })
+    try {
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () => app.container.querySelector('.checkout-order-form') !== null,
+        'first user Checkout ready',
+      )
+      await submitCheckout(app.container)
+      await firstOrderStarted.promise
+      await waitFor(
+        () => app.container.textContent?.includes('unknown outcome') === true,
+        'first user Cash outcome unknown',
+      )
+
+      await click(app.container, '[data-logout]')
+      await waitFor(
+        () => app.container.querySelector('[data-auth-status]')?.textContent ===
+          'unauthenticated',
+        'first user logged out',
+      )
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () =>
+          app.container.querySelector('[data-auth-user-id]')?.textContent ===
+            'cash-isolation-user-2' &&
+          cartGetCount >= 2,
+        'second user with distinct stable ID loaded',
+      )
+
+      await submitCheckout(app.container)
+      await waitFor(() => orderPostCount === 2, 'second user order submitted')
+      assert.equal(orderPostCount, 2)
+    } finally {
+      firstPendingOrder.resolve(response({ message: 'Late response' }))
+      await app.unmount()
+    }
+  })
+})
+
+test('a stale Checkout 401 cannot log out or update a relogged-in session', async () => {
+  const pendingOrder = deferred<Response>()
+  const orderStarted = deferred<void>()
+  let signInCount = 0
+  let orderPostCount = 0
+  let cartGetCount = 0
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/signin') {
+      signInCount += 1
+      return signInResponse(signInCount)
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart' && method === 'GET') {
+      cartGetCount += 1
+      return response(cartResponse('checkout-auth-product', 'Auth item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderPostCount += 1
+      if (orderPostCount === 1) {
+        orderStarted.resolve()
+        return pendingOrder.promise
+      }
+      return response({ message: 'Second user order accepted' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () =>
+          app.container.querySelector('[data-auth-status]')?.textContent ===
+            'authenticated' &&
+          app.container.querySelector('.checkout-order-form') !== null,
+        'first user authenticated and Checkout loaded',
+      )
+      await submitCheckout(app.container)
+      await orderStarted.promise
+      assert.equal(orderPostCount, 1)
+
+      await click(app.container, '[data-logout]')
+      await waitFor(
+        () => app.container.querySelector('[data-auth-status]')?.textContent ===
+          'unauthenticated',
+        'logout while Cash request is pending',
+      )
+      await click(app.container, '[data-login]')
+      await waitFor(
+        () =>
+          app.container.querySelector('[data-auth-status]')?.textContent ===
+            'authenticated' &&
+          app.container.querySelector('[data-auth-user]')?.textContent ===
+            'Mock User 2' &&
+          cartGetCount === 2,
+        'new generation signed in with the same token',
+      )
+
+      await submitCheckout(app.container)
+      assert.equal(orderPostCount, 1)
+      assert.match(
+        app.container.textContent ?? '',
+        /another checkout is already in progress/i,
+      )
+
+      await React.act(async () => {
+        pendingOrder.resolve(response({ message: 'Unauthorized' }, 401))
+        await settle(0)
+      })
+      assert.equal(
+        app.container.querySelector('[data-auth-status]')?.textContent,
+        'authenticated',
+      )
+      assert.equal(
+        app.container.querySelector('[data-auth-user]')?.textContent,
+        'Mock User 2',
+      )
+      assert.doesNotMatch(
+        app.container.textContent ?? '',
+        /Request failed \(HTTP 401\)/,
+      )
+
+      await submitCheckout(app.container)
+      await waitFor(() => orderPostCount === 2, 'new session submits after old lock releases')
+      assert.equal(
+        app.container.querySelector('[data-auth-status]')?.textContent,
+        'authenticated',
+      )
+    } finally {
+      pendingOrder.resolve(response({ message: 'Late unauthorized response' }, 401))
       await app.unmount()
     }
   })
