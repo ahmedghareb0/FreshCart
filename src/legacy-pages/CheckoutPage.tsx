@@ -184,6 +184,7 @@ export function CheckoutPage() {
   const [addressForm, setAddressForm] = useState<AddressInput>(EMPTY_ADDRESS)
   const [addressPending, setAddressPending] = useState(false)
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [addressActionError, setAddressActionError] = useState<string | null>(null)
   const [addressActionMessage, setAddressActionMessage] = useState<string | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash')
@@ -350,6 +351,7 @@ export function CheckoutPage() {
       setAddressActionError(requestError(error))
     } finally {
       setPendingDeleteId(null)
+      setConfirmDeleteId(null)
     }
   }
 
@@ -665,17 +667,22 @@ export function CheckoutPage() {
           <section className="checkout-panel" aria-labelledby="checkout-address-title">
             <div className="checkout-panel__heading">
               <h2 id="checkout-address-title">Shipping address</h2>
-              <button
-                className="button button--outline"
-                type="button"
-                onClick={() => {
-                  setAddressFormOpen((open) => !open)
-                  setAddressActionError(null)
-                  setAddressActionMessage(null)
-                }}
-              >
-                {addressFormOpen ? 'Cancel' : 'Add address'}
-              </button>
+              <div className="checkout-address__actions">
+                <Link className="button button--outline" href="/addresses">
+                  Manage addresses
+                </Link>
+                <button
+                  className="button button--outline"
+                  type="button"
+                  onClick={() => {
+                    setAddressFormOpen((open) => !open)
+                    setAddressActionError(null)
+                    setAddressActionMessage(null)
+                  }}
+                >
+                  {addressFormOpen ? 'Cancel' : 'Add address'}
+                </button>
+              </div>
             </div>
 
             {visibleAddresses.length === 0 && !visibleAddressesError ? (
@@ -702,14 +709,43 @@ export function CheckoutPage() {
                         {address.postalCode && <span>Postal code: {address.postalCode}</span>}
                       </span>
                     </label>
-                    <button
-                      className="checkout-address__delete"
-                      type="button"
-                      disabled={pendingDeleteId !== null}
-                      onClick={() => void removeAddress(address._id)}
-                    >
-                      {pendingDeleteId === address._id ? 'Deleting…' : 'Delete'}
-                    </button>
+                    {confirmDeleteId === address._id ? (
+                      <div
+                        className="checkout-address__confirmation"
+                        role="group"
+                        aria-label={`Confirm deleting ${address.name}`}
+                      >
+                        <span>Delete this address?</span>
+                        <button
+                          className="checkout-address__delete"
+                          type="button"
+                          disabled={pendingDeleteId !== null}
+                          onClick={() => void removeAddress(address._id)}
+                        >
+                          {pendingDeleteId === address._id ? 'Deleting…' : 'Confirm'}
+                        </button>
+                        <button
+                          className="checkout-address__cancel"
+                          type="button"
+                          disabled={pendingDeleteId !== null}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Keep address
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="checkout-address__delete"
+                        type="button"
+                        disabled={pendingDeleteId !== null}
+                        onClick={() => {
+                          setAddressActionError(null)
+                          setConfirmDeleteId(address._id)
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </article>
                 ))}
               </div>

@@ -68,17 +68,17 @@ function cartResponse(
   }
 }
 
-function addressesResponse() {
+function addressesResponse(addresses = [
+  {
+    _id: 'mock-address-id',
+    name: 'Home',
+    details: 'Mock delivery address',
+    phone: '01000000000',
+    city: 'Cairo',
+  },
+]) {
   return {
-    data: [
-      {
-        _id: 'mock-address-id',
-        name: 'Home',
-        details: 'Mock delivery address',
-        phone: '01000000000',
-        city: 'Cairo',
-      },
-    ],
+    data: addresses,
   }
 }
 
@@ -149,6 +149,7 @@ const { AuthProvider } = await import('../src/context/AuthContext.tsx')
 const { CartProvider } = await import('../src/context/CartContext.tsx')
 const { CartPage } = await import('../src/legacy-pages/CartPage.tsx')
 const { CheckoutPage } = await import('../src/legacy-pages/CheckoutPage.tsx')
+const { AddressesPage } = await import('../src/legacy-pages/AddressesPage.tsx')
 const { getCheckoutReadinessError } =
   await import('../src/utils/checkout-readiness.ts')
 const { useAuth } = await import('../src/context/useAuth.ts')
@@ -166,6 +167,7 @@ type TestHarnessProps = {
   captureLogout?: (logout: () => void) => void
   includeCartPage?: boolean
   includeCheckoutPage?: boolean
+  includeAddressesPage?: boolean
   requestTimeoutMs?: number
   strictMode?: boolean
 }
@@ -174,6 +176,7 @@ function TestHarness({
   captureLogout,
   includeCartPage = false,
   includeCheckoutPage = false,
+  includeAddressesPage = false,
 }: TestHarnessProps) {
   const auth = useAuth()
   const cart = useCart()
@@ -218,6 +221,7 @@ function TestHarness({
         Refresh mock cart
       </button>
       {includeCartPage && <CartPage />}
+      {includeAddressesPage && <AddressesPage />}
       {includeCheckoutPage && (
         <>
           <button
@@ -280,6 +284,28 @@ async function submitCheckout(container: HTMLElement) {
   })
 }
 
+async function submitForm(container: HTMLElement, selector: string) {
+  const form = container.querySelector(selector)
+  assert.ok(form, `Missing form ${selector}`)
+  await React.act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle(0)
+  })
+}
+
+async function setInputValue(input: HTMLInputElement, value: string) {
+  await React.act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      browser.HTMLInputElement.prototype,
+      'value',
+    )?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(0)
+  })
+}
+
 async function waitFor(
   predicate: () => boolean,
   description: string,
@@ -303,6 +329,7 @@ async function mountApp(props: TestHarnessProps = {}) {
           captureLogout={props.captureLogout}
           includeCartPage={props.includeCartPage}
           includeCheckoutPage={props.includeCheckoutPage}
+          includeAddressesPage={props.includeAddressesPage}
         />
       </CartProvider>
     </AuthProvider>
@@ -325,6 +352,294 @@ async function mountApp(props: TestHarnessProps = {}) {
     },
   }
 }
+
+test('Addresses page shows loading and an empty-address state', async () => {
+  const pendingAddresses = deferred<Response>()
+  await writeStoredToken('addresses-empty-state-token')
+  await withMockFetch(async (input) => {
+    const url = new URL(input.toString())
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'addresses-empty-state-user',
+          name: 'Address User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses') {
+      return pendingAddresses.promise
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeAddressesPage: true })
+    try {
+      await waitFor(
+        () => app.container.querySelector('.status-message') !== null,
+        'address loading state',
+      )
+      pendingAddresses.resolve(response({ data: [] }))
+      await waitFor(
+        () => app.container.textContent?.includes('No saved addresses') === true,
+        'empty address state',
+      )
+    } finally {
+      pendingAddresses.resolve(response({ data: [] }))
+      await app.unmount()
+    }
+  })
+})
+
+test('Addresses page retries failed loads and logs out on an unauthorized response', async () => {
+  let addressGetCount = 0
+  await writeStoredToken('addresses-retry-token')
+  await withMockFetch(async (input) => {
+    const url = new URL(input.toString())
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'addresses-retry-user',
+          name: 'Address Retry User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses') {
+      addressGetCount += 1
+      return addressGetCount === 1
+        ? response({ message: 'Temporary failure' }, 503)
+        : response(addressesResponse())
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeAddressesPage: true })
+    try {
+      await waitFor(
+        () => app.container.textContent?.includes('HTTP 503') === true,
+        'address API error',
+      )
+      await click(app.container, '[data-address-retry]')
+      await waitFor(() => addressGetCount === 2, 'second address GET')
+      await waitFor(
+        () =>
+          app.container.textContent?.includes('Mock delivery address') === true,
+        'address retry success',
+      )
+      assert.equal(addressGetCount, 2)
+    } finally {
+      await app.unmount()
+    }
+  })
+
+  await writeStoredToken('addresses-unauthorized-token')
+  await withMockFetch(async (input) => {
+    const url = new URL(input.toString())
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'addresses-unauthorized-user',
+          name: 'Unauthorized Address User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses') {
+      return response({ message: 'Unauthorized' }, 401)
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeAddressesPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelector('[data-auth-status]')?.textContent ===
+            'unauthenticated',
+        'logout after unauthorized address response',
+      )
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('Addresses page validates, adds, confirms deletion, and refreshes the list', async () => {
+  let serverAddresses = [addressesResponse().data[0]]
+  let addressGetCount = 0
+  let addressPostCount = 0
+  let addressDeleteCount = 0
+  await writeStoredToken('addresses-mutations-token')
+
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'addresses-mutations-user',
+          name: 'Address Mutation User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      addressGetCount += 1
+      return response(addressesResponse(serverAddresses))
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'POST') {
+      addressPostCount += 1
+      assert.equal(new Headers(init?.headers).get('token'), 'addresses-mutations-token')
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        name: 'Office',
+        details: '4 Side Street',
+        phone: '01012345678',
+        city: 'Giza',
+      })
+      serverAddresses = [
+        ...serverAddresses,
+        {
+          _id: 'office-address-id',
+          name: 'Office',
+          details: '4 Side Street',
+          phone: '01012345678',
+          city: 'Giza',
+        },
+      ]
+      return response({ message: 'Address added' })
+    }
+    if (url.pathname === '/api/v1/addresses/mock-address-id' && method === 'DELETE') {
+      addressDeleteCount += 1
+      serverAddresses = serverAddresses.filter(
+        (address) => address._id !== 'mock-address-id',
+      )
+      return response({ message: 'Address deleted' })
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse())
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeAddressesPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.textContent?.includes('Mock delivery address') === true,
+        'initial address list',
+      )
+      await click(app.container, '[data-address-add]')
+      await submitForm(app.container, '.checkout-address-form')
+      assert.equal(addressPostCount, 0)
+      assert.match(
+        app.container.textContent ?? '',
+        /Complete all address fields/i,
+      )
+
+      const inputs = app.container.querySelectorAll<HTMLInputElement>(
+        '.checkout-address-form input',
+      )
+      assert.equal(inputs.length, 4)
+      await setInputValue(inputs[0], 'Office')
+      await setInputValue(inputs[1], '4 Side Street')
+      await setInputValue(inputs[2], '01012345678')
+      await setInputValue(inputs[3], 'Giza')
+      await submitForm(app.container, '.checkout-address-form')
+      await waitFor(
+        () => app.container.textContent?.includes('Address added.') === true &&
+          app.container.textContent?.includes('Office') === true,
+        'address submission and refreshed list',
+      )
+      assert.equal(addressPostCount, 1)
+      assert.equal(addressGetCount, 2)
+
+      await click(app.container, '[data-address-delete]')
+      assert.equal(addressDeleteCount, 0)
+      assert.match(app.container.textContent ?? '', /Delete this address\?/i)
+      await click(app.container, '[data-address-delete-confirm]')
+      await waitFor(
+        () => app.container.textContent?.includes('Address deleted.') === true,
+        'address deletion result',
+      )
+      assert.equal(addressDeleteCount, 1)
+      assert.equal(addressGetCount, 3)
+      assert.equal(serverAddresses.length, 1)
+    } finally {
+      await app.unmount()
+    }
+  })
+})
+
+test('Checkout uses the selected address in its Cash request', async () => {
+  let orderBody: unknown
+  await writeStoredToken('checkout-address-selection-token')
+  await withMockFetch(async (input, init) => {
+    const url = new URL(input.toString())
+    const method = init?.method ?? 'GET'
+    if (url.pathname === '/api/v1/auth/verifyToken') {
+      return response({
+        decoded: {
+          id: 'checkout-address-selection-user',
+          name: 'Checkout Address User',
+          role: 'user',
+        },
+      })
+    }
+    if (url.pathname === '/api/v1/addresses' && method === 'GET') {
+      return response(addressesResponse([
+        addressesResponse().data[0],
+        {
+          _id: 'office-address-id',
+          name: 'Office',
+          details: '4 Side Street',
+          phone: '01012345678',
+          city: 'Giza',
+        },
+      ]))
+    }
+    if (url.pathname === '/api/v2/cart') {
+      return response(cartResponse('checkout-address-product', 'Address item'))
+    }
+    if (url.pathname === '/api/v1/orders/mock-cart-id' && method === 'POST') {
+      orderBody = JSON.parse(String(init?.body))
+      return response({ message: 'Order accepted' })
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url.pathname}`)
+  }, async () => {
+    const app = await mountApp({ includeCheckoutPage: true })
+    try {
+      await waitFor(
+        () =>
+          app.container.querySelector('.checkout-order-form') !== null &&
+          app.container.querySelector(
+            'input[name="shipping-address"][value="office-address-id"]',
+          ) !== null,
+        'Checkout address choices',
+      )
+      await click(
+        app.container,
+        'input[name="shipping-address"][value="office-address-id"]',
+      )
+      await submitCheckout(app.container)
+      await waitFor(() => orderBody !== undefined, 'selected address order body')
+      assert.deepEqual(orderBody, {
+        shippingAddress: {
+          details: '4 Side Street',
+          phone: '01012345678',
+          city: 'Giza',
+        },
+      })
+    } finally {
+      await app.unmount()
+    }
+  })
+})
 
 async function mountProviderRemountApp(requestTimeoutMs?: number) {
   const container = document.createElement('main')
